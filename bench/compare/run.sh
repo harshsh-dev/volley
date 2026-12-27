@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 system="$1"
 shift
-compose() { docker compose -p lightkeel-compare --profile "$system" "$@"; }
+compose() { docker compose -f ../../docker/compose.compare.yml -p lightkeel-compare --profile "$system" "$@"; }
 
 compose down -v >/dev/null 2>&1 || true
 compose up -d >/dev/null

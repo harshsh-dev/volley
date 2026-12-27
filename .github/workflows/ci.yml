@@ -251,3 +251,40 @@ jobs:
       - name: Java package
         working-directory: sdks/java
         run: ./gradlew --no-daemon -q publishToMavenLocal
+
+  docker:
+    name: Docker image
+    # Builds the published server image and the demo image the compose stacks use, and checks
+    # that the server starts, so that a broken Dockerfile shows up before a tag.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Server image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: server
+          tags: lightkeel/lightkeel:ci
+          load: true
+          cache-from: type=gha,scope=docker
+          cache-to: type=gha,scope=docker,mode=max
+      - name: Demo image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: demo
+          tags: lightkeel:dev
+          cache-from: type=gha,scope=docker
+      - name: The server starts
+        run: |
+          docker run -d --name server -p 127.0.0.1:8080:8080 -e BIND_ADDR=0.0.0.0:8080 lightkeel/lightkeel:ci
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8080/readyz
+      - name: Compose files are valid
+        run: |
+          docker compose -f docker/compose.yml config -q
+          docker compose -f docker/compose.yml -f docker/compose.mongo.yml config -q
+          for p in lightkeel temporal hatchet; do docker compose -f docker/compose.compare.yml --profile "$p" config -q; done

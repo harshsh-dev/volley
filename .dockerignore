@@ -1,5 +1,11 @@
 target
 target-docker
 .git
-deploy
+.github
+.agents
+client-feedback
+docker
 docs
+sdks
+bench/compare
+scripts

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates deploy/grafana/dashboards/e2e-mongo.json. Edit here, then re-run."""
+"""Generates docker/grafana/dashboards/e2e-mongo.json. Edit here, then re-run."""
 import json, pathlib
 
 DS = {"type": "prometheus", "uid": "prometheus"}
@@ -81,6 +81,6 @@ dash = {"uid": "e2e-mongo", "title": "End to end: MongoDB workflow", "tags": ["l
         "schemaVersion": 39, "version": 1, "refresh": "5s", "time": {"from": "now-15m", "to": "now"},
         "links": [{"title": "Jaeger traces", "type": "link", "url": "http://localhost:16686/search?service=mongo-load", "targetBlank": True, "icon": "external link"}],
         "templating": {"list": []}, "panels": panels}
-out = pathlib.Path(__file__).resolve().parent.parent / "deploy/grafana/dashboards/e2e-mongo.json"
+out = pathlib.Path(__file__).resolve().parent.parent / "docker/grafana/dashboards/e2e-mongo.json"
 out.write_text(json.dumps(dash, indent=2) + "\n")
 print(f"wrote {out} with {len(panels)} panels")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates deploy/grafana/dashboards/workflows.json (the list) and workflow.json (one
+"""Generates docker/grafana/dashboards/workflows.json (the list) and workflow.json (one
 workflow: timeline, history and logs per activity). Edit here, then re-run.
 The log fields come from crates/lightkeel-server/src/history.rs; see docs/WORKFLOW_UI.md."""
 import json, pathlib
@@ -44,7 +44,7 @@ def dashboard(uid, title, panels, variables, time_from, refresh, links=()):
     dash = {"uid": uid, "title": title, "tags": ["lightkeel", "workflows"], "timezone": "browser", "schemaVersion": 39,
             "version": 1, "refresh": refresh, "time": {"from": time_from, "to": "now"}, "links": list(links),
             "templating": {"list": variables}, "panels": panels}
-    out = pathlib.Path(__file__).resolve().parent.parent / f"deploy/grafana/dashboards/{uid}.json"
+    out = pathlib.Path(__file__).resolve().parent.parent / f"docker/grafana/dashboards/{uid}.json"
     out.write_text(json.dumps(dash, indent=2) + "\n")
     print(f"wrote {out} with {len(panels)} panels")
 

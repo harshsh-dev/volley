@@ -4,10 +4,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 project=lightkeel-e2e
 pidfile="${TMPDIR:-/tmp}/$project-stats.pid"
-compose() { docker compose -p "$project" -f deploy/docker-compose.yml -f deploy/docker-compose.mongo.yml "$@"; }
+compose() { docker compose -p "$project" -f docker/compose.yml -f docker/compose.mongo.yml "$@"; }
 
 case "${1:-}" in
-  build) docker build -t lightkeel:dev . ;;
+  build) docker build -f docker/Dockerfile --target demo -t lightkeel:dev . ;;
   up)
     compose up -d --no-build
     if ! { [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; }; then

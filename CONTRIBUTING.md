@@ -55,13 +55,15 @@ Maintainers publish releases as described in [docs/RELEASING.md](docs/RELEASING.
 | `sdks/` | Java, Python and Go SDKs and the test they share |
 | `crates/lightkeel-telemetry` | Logging and OpenTelemetry setup |
 | `crates/lightkeel-outbox` | Outbox relay and Kafka bridge |
-| `crates/lightkeel-bench`, `bench/compare` | Load generator; the comparison with Temporal and Hatchet |
-| `crates/demo-client`, `crates/mongo-demo` | Example clients |
-| `deploy/`, `scripts/` | Compose stack; dashboard generators and tests |
+| `bench/lightkeel-bench`, `bench/compare` | Load generator; the comparison with Temporal and Hatchet |
+| `examples/demo-client`, `examples/mongo-demo` | Example clients |
+| `docker/` | The Dockerfile, the compose stacks, and their Prometheus, Grafana, Loki and OTel configs |
+| `scripts/`, `Makefile` | Dashboard generators and test scripts; `make` lists the common tasks |
 
 ## Testing
 
-Every change comes with tests that would fail without it. Before you push, run:
+Every change comes with tests that would fail without it. Before you push, run `make check`, and
+`make test-db` for the PostgreSQL tests. By hand, that is:
 
 ```sh
 cargo fmt --all --check
