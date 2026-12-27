@@ -1,7 +1,7 @@
 name: Docker image
 
 # Publishes the server image to Docker Hub for linux/amd64 and linux/arm64, each built on a
-# native runner, as lightkeel/lightkeel:<version>, :<major.minor> and :latest. A version tag
+# native runner, as <DOCKERHUB_IMAGE>:<version>, :<major.minor> and :latest. A version tag
 # (v1.2.3) publishes it. Run it by hand with a tag to publish an earlier release: its source is
 # built with this workflow's docker/Dockerfile. Setup, once: docs/RELEASING.md.
 
@@ -25,7 +25,7 @@ concurrency:
   group: docker-${{ inputs.tag || github.ref_name }}
 
 env:
-  IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'lightkeel/lightkeel' }}
+  IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'harshshdev/lightkeel' }}
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
