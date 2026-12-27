@@ -66,9 +66,9 @@ minutes and have dozens of samples.
   saved; submits and completions wait for PostgreSQL, leases do not. The 16 were handed out in the
   last few milliseconds before the kill: the workers ran them, but after the restart the tasks were
   back in the queue, ran again, and the first completions were refused as stale. That is the
-  documented at-least-once delivery: make a step idempotent when it matters. Temporal and Hatchet
-  also deliver at least once; at their rates (157 and about 380 per second here) far fewer tasks
-  were handed out in the same instant. One Hatchet task never ran: 15 minutes after the restart its server
+  documented at-least-once delivery: make a step idempotent when it matters. It was running about 13,000 tasks a second when killed. Temporal and Hatchet also
+  deliver at least once, but they were running about 140 and 260 a second, so far fewer tasks were
+  in flight at that moment. One Hatchet task never ran: 15 minutes after the restart its server
   still listed it as queued or running. One run each, so a single stuck task may not repeat.
 - **Tuning.** Temporal got more pollers than its default, a larger SQL connection pool, a higher
   pending-children limit, `GOMEMLIMIT`, the best shard count of three tried, and a tree for the
