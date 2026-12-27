@@ -4,8 +4,8 @@ The same workloads against three systems, on one machine, one system at a time. 
 they mean: [docs/COMPARISON.md](../../docs/COMPARISON.md).
 
 ```sh
-docker build -t worker-orchestrator:dev .     # from the repository root
-bench/compare/run.sh wo
+docker build -t volley:dev .     # from the repository root
+bench/compare/run.sh volley
 bench/compare/run.sh temporal
 bench/compare/run.sh hatchet                  # results in bench/compare/results/<system>.json
 ```
@@ -21,18 +21,18 @@ is ready, runs the driver (`go run .`) and removes the stack with its data. Driv
   `max_connections=500`, `shared_buffers=512MB`, defaults otherwise (synchronous commit on).
 - **Same client.** One Go program drives all three, each through its own Go SDK, with in-process
   workers of 1,000 concurrent executions. Steps do no work, so what is measured is the orchestration.
-- **Versions.** This orchestrator 0.4.0 (`worker-orchestrator:dev` built from the tag). Temporal server
+- **Versions.** Volley 0.4.0 (`volley:dev` built from the tag). Temporal server
   1.29.3 (`temporalio/auto-setup`, all services in one process), Go SDK 1.53.0. Hatchet `hatchet-lite`
   (image of 2026-12-07, PostgreSQL as message queue), Go SDK 0.126.7.
 - **Tuning.** Temporal: `GOMEMLIMIT=1800MiB` (without it the server grew to the 2 GB limit and stalled),
   `SQL_MAX_CONNS=50`, 32 workflow and 32 activity pollers (default 2 each), and
   a limit of 10,000 pending children for the fan-out test (default 2,000). History shards stay at the
   default 4, which did best here: 20,000 units with 4, 16 and 64 shards drained at 215, 194 and 166/s,
-  and 512 exhausted its database connections. Hatchet and this orchestrator: defaults.
+  and 512 exhausted its database connections. Hatchet and Volley: defaults.
 
 ## What each system runs
 
-| Workload | This orchestrator | Temporal | Hatchet |
+| Workload | Volley | Temporal | Hatchet |
 | --- | --- | --- | --- |
 | Unit of work | a task | a workflow running one activity | a standalone task |
 | Three steps in sequence | a task with a plan of 3 blocks | a workflow running 3 activities | a DAG a → b → c |

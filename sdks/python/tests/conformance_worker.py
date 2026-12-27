@@ -4,7 +4,7 @@ import os
 import sys
 import time
 
-from worker_orchestrator import Client, FatalError, Worker
+from volley import Client, FatalError, Worker
 
 worker = Worker(Client.from_env(), sys.argv[1], concurrency=32)
 

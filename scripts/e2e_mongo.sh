@@ -2,12 +2,12 @@
 # End-to-end test with MongoDB on restricted resources. See docs/E2E_MONGO.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-project=wo-e2e
+project=volley-e2e
 pidfile="${TMPDIR:-/tmp}/$project-stats.pid"
 compose() { docker compose -p "$project" -f deploy/docker-compose.yml -f deploy/docker-compose.mongo.yml "$@"; }
 
 case "${1:-}" in
-  build) docker build -t worker-orchestrator:dev . ;;
+  build) docker build -t volley:dev . ;;
   up)
     compose up -d --no-build
     if ! { [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; }; then

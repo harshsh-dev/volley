@@ -1,6 +1,6 @@
-// Package wo is the client and worker for Volley, a task orchestrator.
+// Package volley is the client and worker for Volley, a task orchestrator.
 // It needs only the standard library.
-package wo
+package volley
 
 import (
 	"bytes"

@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	wo "github.com/harshsh-dev/volley/sdks/go"
+	volley "github.com/harshsh-dev/volley/sdks/go"
 )
 
 type input struct {
@@ -35,21 +35,21 @@ func effect(key string) (string, error) {
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	w := wo.NewWorker(wo.ClientFromEnv(), os.Args[1])
+	w := volley.NewWorker(volley.ClientFromEnv(), os.Args[1])
 	w.Concurrency = 32
-	w.On("load", func(ctx context.Context, e *wo.Execution) (any, error) {
+	w.On("load", func(ctx context.Context, e *volley.Execution) (any, error) {
 		var in input
 		err := e.Input(&in)
 		return map[string]int{"n": in.N}, err
 	})
-	w.On("double", func(ctx context.Context, e *wo.Execution) (any, error) {
+	w.On("double", func(ctx context.Context, e *volley.Execution) (any, error) {
 		var in, loaded input
 		if err := e.Input(&in); err != nil {
 			return nil, err
 		}
 		if in.Steps {
 			for _, name := range []string{"first", "second"} {
-				if _, err := wo.SubBlock(ctx, e, name, effect); err != nil {
+				if _, err := volley.SubBlock(ctx, e, name, effect); err != nil {
 					return nil, err
 				}
 			}
@@ -57,26 +57,26 @@ func main() {
 		err := e.Result("load", &loaded)
 		return loaded.N * 2, err
 	})
-	w.On("save", func(ctx context.Context, e *wo.Execution) (any, error) {
+	w.On("save", func(ctx context.Context, e *volley.Execution) (any, error) {
 		var n int
 		err := e.Result("double", &n)
 		return n + 1, err
 	})
-	w.On("refuse", func(ctx context.Context, e *wo.Execution) (any, error) {
-		if _, err := wo.SubBlock(ctx, e, "first", effect); err != nil {
+	w.On("refuse", func(ctx context.Context, e *volley.Execution) (any, error) {
+		if _, err := volley.SubBlock(ctx, e, "first", effect); err != nil {
 			return nil, err
 		}
-		return nil, wo.Fatal(errors.New("refused"))
+		return nil, volley.Fatal(errors.New("refused"))
 	})
-	w.On("undo", func(ctx context.Context, e *wo.Execution) (any, error) {
-		if _, err := wo.SubBlock(ctx, e, "undo", effect); err != nil {
+	w.On("undo", func(ctx context.Context, e *volley.Execution) (any, error) {
+		if _, err := volley.SubBlock(ctx, e, "undo", effect); err != nil {
 			return nil, err
 		}
 		var n int
 		var saved string
 		failed := e.Failure.Blocks[0]
 		if ok, err := failed.SubBlock("first", &saved); !ok || err != nil || saved != failed.IdempotencyKey("first") {
-			return nil, wo.Fatal(fmt.Errorf("saved sub-block: %v %v %q", ok, err, saved))
+			return nil, volley.Fatal(fmt.Errorf("saved sub-block: %v %v %q", ok, err, saved))
 		}
 		err := e.Result("double", &n)
 		return map[string]any{"undid": n, "key": saved}, err

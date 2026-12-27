@@ -14,7 +14,7 @@ and anything a reviewer should look at closely. -->
 ## How I tested it
 
 <!-- The commands or steps you ran and what you saw, for example:
-     DATABASE_URL=... cargo test -p wo-server --test dead_letters  -> 8 passed
+     DATABASE_URL=... cargo test -p volley-server --test dead_letters  -> 8 passed
      Which tests are new, and what they would catch. What you did not test, and why. -->
 
 ## AI assistance

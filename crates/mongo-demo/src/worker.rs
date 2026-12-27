@@ -10,7 +10,7 @@ use mongodb::bson::{Document, doc};
 use prometheus::{IntCounterVec, IntGaugeVec, Opts, Registry, TextEncoder};
 use serde_json::{Value, json};
 use tracing::Instrument;
-use wo_sdk::{Handler, HandlerError, TaskContext, Worker, WorkerConfig};
+use volley_sdk::{Handler, HandlerError, TaskContext, Worker, WorkerConfig};
 
 use crate::{API_QUEUE, AnyError, READ_QUEUE, WRITE_QUEUE, env, now_ms};
 
@@ -92,7 +92,7 @@ impl Orders {
                 .post(&self.api_url)
                 .header("idempotency-key", ctx.idempotency_key("quote"))
                 .json(&json!({ "amount": result(ctx, "load-order", "amount") }));
-            for (name, value) in wo_telemetry::current_trace_headers() {
+            for (name, value) in volley_telemetry::current_trace_headers() {
                 req = req.header(name, value);
             }
             let answer: Value = req

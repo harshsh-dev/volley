@@ -7,11 +7,11 @@ go get github.com/harshsh-dev/volley/sdks/go@v0.5.0
 ```
 
 ```go
-client := wo.NewClient("http://localhost:8080") // wo.WithToken("...") if the server has one
-// With standbys, all addresses: wo.NewClient("http://orch-a:8080,http://orch-b:8080")
+client := volley.NewClient("http://localhost:8080") // volley.WithToken("...") if the server has one
+// With standbys, all addresses: volley.NewClient("http://orch-a:8080,http://orch-b:8080")
 
-worker := wo.NewWorker(client, "orders")
-worker.On("load", func(ctx context.Context, e *wo.Execution) (any, error) {
+worker := volley.NewWorker(client, "orders")
+worker.On("load", func(ctx context.Context, e *volley.Execution) (any, error) {
 	var in struct{ OrderID string }
 	if err := e.Input(&in); err != nil {
 		return nil, err
@@ -20,10 +20,10 @@ worker.On("load", func(ctx context.Context, e *wo.Execution) (any, error) {
 })
 go worker.Run(ctx) // until ctx ends
 
-task, err := client.Run(ctx, wo.Request{
+task, err := client.Run(ctx, volley.Request{
 	Queue:   "orders",
 	Payload: map[string]string{"OrderID": "o-123"},
-	Plan:    wo.Sequence(wo.Block("load"), wo.Block("price")),
+	Plan:    volley.Sequence(volley.Block("load"), volley.Block("price")),
 })
 ```
 

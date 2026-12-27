@@ -1,4 +1,4 @@
-// Command compare runs the same workloads against this orchestrator, Temporal and Hatchet.
+// Command compare runs the same workloads against Volley, Temporal and Hatchet.
 // See README.md.
 package main
 
@@ -76,7 +76,7 @@ const (
 type result map[string]any
 
 func main() {
-	system := flag.String("system", "wo", "wo, temporal or hatchet")
+	system := flag.String("system", "volley", "volley, temporal or hatchet")
 	only := flag.String("workloads", "submit,drain,workflow,fanout,crash", "comma-separated")
 	n := flag.Int("n", 100_000, "units submitted, then drained")
 	clients := flag.Int("clients", 64, "concurrent submitters")
@@ -93,8 +93,8 @@ func main() {
 	var sys System
 	var err error
 	switch *system {
-	case "wo":
-		sys, err = newWO(ctx)
+	case "volley":
+		sys, err = newVolley(ctx)
 	case "temporal":
 		sys, err = newTemporal(ctx)
 	case "hatchet":

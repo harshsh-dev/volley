@@ -7,7 +7,7 @@ pip install "git+https://github.com/harshsh-dev/volley@v0.5.0#subdirectory=sdks/
 ```
 
 ```python
-from worker_orchestrator import Client, Worker, sequence
+from volley import Client, Worker, sequence
 
 client = Client("http://localhost:8080")  # token="..." if the server has one
 # With standbys, all addresses: Client("http://orch-a:8080,http://orch-b:8080")

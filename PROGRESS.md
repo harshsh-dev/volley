@@ -1,4 +1,4 @@
-# PROGRESS — worker-orchestrator
+# PROGRESS — volley
 
 Bookkeeping so any session can resume. Update at every checkpoint. Newest notes at the top of "Log".
 
@@ -10,9 +10,9 @@ with a PR against `slice-2-postgres`. Both await Harsh's review/merge. Next cand
 timeouts, dynamic fan-out). Ask Harsh which.
 
 ## Where things are
-- Code (working copy): `/home/user/worker-orchestrator` (container disk, may be lost)
-- Durable copy: `/mnt/project-files/worker-orchestrator/` (synced at checkpoints, no `target/`), git history in `/mnt/project-files/worker-orchestrator.git.bundle` (`git clone <bundle>`)
-- GitHub: https://github.com/harshsh-dev/worker-orchestrator (private, `main`). Source of truth from now on.
+- Code (working copy): `/home/user/volley` (container disk, may be lost)
+- Durable copy: `/mnt/project-files/volley/` (synced at checkpoints, no `target/`), git history in `/mnt/project-files/volley.git.bundle` (`git clone <bundle>`)
+- GitHub: https://github.com/harshsh-dev/volley (private, `main`). Source of truth from now on.
 - Architecture doc: https://claude.ai/artifact/KSaMuN5B8ste2ma11jEThP
 - Plan: `docs/DEVELOPMENT_PLAN.md`
 
@@ -22,13 +22,13 @@ and fail_fast|wait_all); Block = one leased execution (existing scheduler unit; 
 Sub-block = checkpoint inside one execution, saved durably before the handler moves on. Postgres is the source of
 truth (Harsh's "local DB + daily sync" idea was rejected for durability/failover/split-brain; see design doc).
 Docs: `docs/BLOCKS.md`, design doc section "Task, block and sub-block model".
-- [x] wo-core `plan.rs` (Step, Graph state machine, decided-is-final) + scheduler integration (pump/inbox, cancel, retention, restore)
+- [x] volley-core `plan.rs` (Step, Graph state machine, decided-is-final) + scheduler integration (pump/inbox, cancel, retention, restore)
 - [x] Checkpoints with lease-token fencing; lease tokens = fencing tokens
 - [x] Task-level concurrency key held across all blocks (KeyGate), restore of waiting tasks
 - [x] Blocks inherit the task's seq (finish started work first); `ord` breaks ties. Found via Jaeger trace of the demo.
 - [x] Store migration 0002, coalesce + load of graphs; store test vs real Postgres
 - [x] Server: checkpoint endpoint, metrics, lib target; SDK `ctx.sub_block`, fencing token, results
-- [x] Tests: 37 core, 3 e2e (`wo-server/tests/blocks.rs`), ignored bench + kill -9 crash test (need DATABASE_URL)
+- [x] Tests: 37 core, 3 e2e (`volley-server/tests/blocks.rs`), ignored bench + kill -9 crash test (need DATABASE_URL)
 - [x] Demo order flow (FLOW_FRACTION), dashboard row, docs, benchmarks
 
 ## Status checklist (Slice 2: Postgres store) — branch `slice-2-postgres`
@@ -39,18 +39,18 @@ heartbeat are fire-and-forget (a lost lease after a crash just means the task ru
 On start: load rows -> Scheduler::restore (running keep leases w/ persisted expiry, retry_wait keep backoff,
 queued re-admitted in seq order). Lease tokens start at unix_ms<<16 so they never repeat across restarts.
 Single orchestrator node owns the DB in this slice (sharding is Slice 4).
-- [x] wo-core: drain_changes + restore + 3 persistence tests (15 tests total)
-- [x] wo-store crate: Store trait, Postgres adapter (sqlx, migrations, UNNEST batch upsert)
-- [x] wo-server: writer task with group commit, durable replies (503 store_unavailable after 10 s), restore on start, store metrics
-- [x] Integration tests vs real Postgres (DATABASE_URL; `cargo test -p wo-store`)
+- [x] volley-core: drain_changes + restore + 3 persistence tests (15 tests total)
+- [x] volley-store crate: Store trait, Postgres adapter (sqlx, migrations, UNNEST batch upsert)
+- [x] volley-server: writer task with group commit, durable replies (503 store_unavailable after 10 s), restore on start, store metrics
+- [x] Integration tests vs real Postgres (DATABASE_URL; `cargo test -p volley-store`)
 - [x] Compose: postgres service + dashboard row "Durable store"; crash test passed (0 of 11,171 acked lost)
-- [x] Benchmark (crates/wo-bench, docs/benchmarks.md) + README/plan docs + push branch
+- [x] Benchmark (crates/volley-bench, docs/benchmarks.md) + README/plan docs + push branch
 
 ## Status checklist (Slice 1) — done
-- [x] Workspace skeleton (wo-core, wo-server, wo-sdk, demo-client)
-- [x] wo-core: domain model + scheduler state machine (limits, keys, leases, retries, deadlines, idempotency) + unit tests
-- [x] wo-server: axum HTTP API, long-poll dispatch, reaper tick, Prometheus /metrics, OTLP tracing
-- [x] wo-sdk: Client (submit, submit_and_wait, get, cancel, configure_queue) + Worker (credits, heartbeats, trace propagation)
+- [x] Workspace skeleton (volley-core, volley-server, volley-sdk, demo-client)
+- [x] volley-core: domain model + scheduler state machine (limits, keys, leases, retries, deadlines, idempotency) + unit tests
+- [x] volley-server: axum HTTP API, long-poll dispatch, reaper tick, Prometheus /metrics, OTLP tracing
+- [x] volley-sdk: Client (submit, submit_and_wait, get, cancel, configure_queue) + Worker (credits, heartbeats, trace propagation)
 - [x] demo-client: wave-shaped load, keyed tasks, failures, sync calls
 - [x] Dockerfile + deploy/docker-compose.yml + collector/prometheus/grafana config
 - [x] Grafana dashboard JSON provisioned (generated by scripts/gen_dashboard.py)
@@ -72,27 +72,27 @@ Single orchestrator node owns the DB in this slice (sharding is Slice 4).
 - 2026-12-18: Slice 2b done (blocks). Bench: 3 sequential blocks 1.7 ms p50 at 1 caller, 3.5k tasks/s at 200; each sub-block
   ~1 ms durable write. kill -9 crash test: 2,000 tasks all succeed, ~33/24,000 sub-blocks repeat (uncommitted checkpoints).
   Gotchas: host glibc 2.39 > bookworm, so for local compose runs build on host and wrap in `FROM ubuntu:24.04`
-  (/tmp/img trick), tag worker-orchestrator:dev, `up -d --no-build`. Jaeger v2 API is /api/v3/... .
+  (/tmp/img trick), tag volley:dev, `up -d --no-build`. Jaeger v2 API is /api/v3/... .
   Port 5432: remove the `pg` test container before `compose up`. Compose network can break after a failed up: `down` then `up`.
 - 2026-12-15: Slice 2 done. Bench (4 vCPU, all on one box): in-memory 53k submits/s, durable 12.2k/s p99 9 ms, drain 15-17k/s;
   76 changes/commit at 3.8 ms; single writer ~90% busy = ceiling (next: pipelined commits). Restore 1.12M tasks in 8.8 s.
   ~2 KB RAM per task. Crash test script: /tmp/crash/probe.py (not in repo; logic in docs/benchmarks.md).
   Compose port 5432 is used by the stack's postgres; stop the `pg` test container first (or use the stack's DB).
   Gotcha: /healthz returns plain "ok", not JSON.
-- 2026-12-15: Slice 2 started on branch slice-2-postgres. Core persistence done. Postgres test container: `docker run -d --name pg -e POSTGRES_PASSWORD=wo -e POSTGRES_USER=wo -e POSTGRES_DB=wo -p 5432:5432 postgres:17` (start dockerd first: `dockerd &`).
-- 2026-12-15: Pushed to GitHub harshsh-dev/worker-orchestrator (saved to the project's repos). Next: Slice 2 (Postgres store).
+- 2026-12-15: Slice 2 started on branch slice-2-postgres. Core persistence done. Postgres test container: `docker run -d --name pg -e POSTGRES_PASSWORD=volley -e POSTGRES_USER=volley -e POSTGRES_DB=volley -p 5432:5432 postgres:17` (start dockerd first: `dockerd &`).
+- 2026-12-15: Pushed to GitHub harshsh-dev/volley (saved to the project's repos). Next: Slice 2 (Postgres store).
 - 2026-12-14: Dashboard rendered via grafana-image-renderer (docs/img/grafana-dashboard.png): all panels populated.
   Span-metrics panels needed `metrics_flush_interval: 15s` in the collector and [2m] rate windows; long-poll spans
   are filtered out of span panels. README + docs/DEVELOPMENT_PLAN.md written. Local git commit made.
   NEXT: push to GitHub once Harsh connects it; then Slice 2 (Postgres store) per docs/DEVELOPMENT_PLAN.md.
 - 2026-12-14: Stack runs in container. Verified: running pinned at exactly 500 with ~1,700 queued at wave peak, then drains;
   trace demo.request -> task.submit -> POST /v1/tasks (orchestrator) -> execute demo -> demo.work in Jaeger;
-  wo_* and traces_spanmetrics_* metrics in Prometheus. Demo KEYS raised 50 -> 500 (50 keys made per-key serial
+  volley_* and traces_spanmetrics_* metrics in Prometheus. Demo KEYS raised 50 -> 500 (50 keys made per-key serial
   backlog dominate: 210 keyed/s vs ~62/s per-key capacity — a useful hot-key lesson for the docs).
   Local image build trick (container has no proxy inside docker build): build binaries in rust:1-bookworm with
-  ~/.cargo/registry mounted and --offline into target-docker/, then wrap in debian:bookworm-slim, tag worker-orchestrator:dev,
+  ~/.cargo/registry mounted and --offline into target-docker/, then wrap in debian:bookworm-slim, tag volley:dev,
   `docker compose -f deploy/docker-compose.yml up -d --no-build`. Users just run `up --build`.
-- 2026-12-14: wo-sdk (Client + Worker) and demo-client build; clippy clean. Next: Dockerfile + compose + Grafana.
-- 2026-12-14: wo-telemetry crate (shared OTel init + traceparent helpers). wo-server done and smoke-tested with curl (limit, keys, sync wait 202 on timeout, /metrics). Next: wo-sdk.
-- 2026-12-14: wo-core done, 12 unit tests passing (`cargo test -p wo-core`). Next: wo-server.
+- 2026-12-14: volley-sdk (Client + Worker) and demo-client build; clippy clean. Next: Dockerfile + compose + Grafana.
+- 2026-12-14: volley-telemetry crate (shared OTel init + traceparent helpers). volley-server done and smoke-tested with curl (limit, keys, sync wait 202 on timeout, /metrics). Next: volley-sdk.
+- 2026-12-14: volley-core done, 12 unit tests passing (`cargo test -p volley-core`). Next: volley-server.
 - 2026-12-14: Slice 1 started. Docker daemon started manually in container with `dockerd &`.

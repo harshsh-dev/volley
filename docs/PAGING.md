@@ -54,8 +54,8 @@ the row is committed, as for any submit.
 
 | Metric | Meaning |
 | --- | --- |
-| `wo_queue_paged{queue}` | Tasks waiting in PostgreSQL, not in memory |
-| `wo_paged_in_total{queue}` | Tasks loaded from PostgreSQL |
-| `wo_tasks_in_memory` | Tasks held in memory, finished ones included |
+| `volley_queue_paged{queue}` | Tasks waiting in PostgreSQL, not in memory |
+| `volley_paged_in_total{queue}` | Tasks loaded from PostgreSQL |
+| `volley_tasks_in_memory` | Tasks held in memory, finished ones included |
 
 `GET /v1/queues` shows `paged` per queue; `ready` counts only the window.
