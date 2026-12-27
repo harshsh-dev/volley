@@ -29,7 +29,8 @@ http://localhost:8080. `make` lists the other tasks.
 The server alone, on your own PostgreSQL:
 
 ```sh
-docker run -p 8080:8080 -e DATABASE_URL=postgres://user:pass@host:5432/db harshshdev/lightkeel
+make image      # builds lightkeel/lightkeel:<version>
+docker run -p 8080:8080 -e DATABASE_URL=postgres://user:pass@host:5432/db lightkeel/lightkeel:0.6.0
 ```
 
 ## Install an SDK

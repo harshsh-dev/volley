@@ -1,7 +1,8 @@
 # Common tasks. `make` lists them. Each runs the same commands as CI or CONTRIBUTING.md.
 
 VERSION := $(shell sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
-IMAGE ?= harshshdev/lightkeel
+LIGHTKEEL ?= lightkeel
+IMAGE ?= $(LIGHTKEEL)/lightkeel
 COMPOSE := docker compose -f docker/compose.yml
 TEST_PG := lightkeel-test-pg
 TEST_DB_URL := postgres://postgres:lightkeel@127.0.0.1:55432/postgres
@@ -51,7 +52,7 @@ down: ## Stop the local stack and remove its data
 logs: ## Follow the server's logs in the local stack
 	$(COMPOSE) logs -f orchestrator
 
-image: ## Build the server image (harshshdev/lightkeel:<version>; IMAGE= to rename)
+image: ## Build the server image (<LIGHTKEEL>/lightkeel:<version>; LIGHTKEEL=account)
 	docker build -f docker/Dockerfile -t $(IMAGE):$(VERSION) .
 
 image-dev: ## Build lightkeel:dev with the demo clients, for the compose stacks and benchmarks
