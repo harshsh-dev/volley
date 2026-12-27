@@ -47,8 +47,8 @@ jobs:
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
         if: env.HAS_TOKEN != 'true'
-      - name: Publish volley-core and volley-sdk
-        run: cargo publish --locked -p volley-core -p volley-sdk
+      - name: Publish lightkeel-core and lightkeel-sdk
+        run: cargo publish --locked -p lightkeel-core -p lightkeel-sdk
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN || steps.auth.outputs.token }}
 
@@ -102,7 +102,7 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/wrapper-validation@v6
-      - name: Publish volley-sdk
+      - name: Publish lightkeel-sdk
         working-directory: sdks/java
         run: ./gradlew --no-daemon --no-configuration-cache publishToMavenCentral
         env:

@@ -1,12 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/volley-core", "crates/volley-store", "crates/volley-telemetry", "crates/volley-server", "crates/volley-sdk", "crates/demo-client", "crates/mongo-demo", "crates/volley-bench", "crates/volley-outbox"]
+members = ["crates/lightkeel-core", "crates/lightkeel-store", "crates/lightkeel-telemetry", "crates/lightkeel-server", "crates/lightkeel-sdk", "crates/demo-client", "crates/mongo-demo", "crates/lightkeel-bench", "crates/lightkeel-outbox"]
 
 [workspace.package]
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/harshsh-dev/volley"
+repository = "https://github.com/lightkeel/lightkeel"
 rust-version = "1.85"
 
 [workspace.lints.rust]

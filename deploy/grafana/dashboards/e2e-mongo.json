@@ -2,7 +2,7 @@
   "uid": "e2e-mongo",
   "title": "End to end: MongoDB workflow",
   "tags": [
-    "volley"
+    "lightkeel"
   ],
   "timezone": "browser",
   "schemaVersion": 39,
@@ -46,7 +46,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(volley_task_graphs_finished_total{state=\"succeeded\"})",
+          "expr": "sum(lightkeel_task_graphs_finished_total{state=\"succeeded\"})",
           "legendFormat": "",
           "refId": "A",
           "range": true
@@ -99,7 +99,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(volley_task_graphs_finished_total{state!=\"succeeded\"}) or vector(0)",
+          "expr": "sum(lightkeel_task_graphs_finished_total{state!=\"succeeded\"}) or vector(0)",
           "legendFormat": "",
           "refId": "A",
           "range": true
@@ -152,7 +152,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(volley_task_graphs_finished_total[15s]))",
+          "expr": "sum(rate(lightkeel_task_graphs_finished_total[15s]))",
           "legendFormat": "",
           "refId": "A",
           "range": true
@@ -205,7 +205,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(volley_queue_ready{queue=~\"mongo-read|api-call|mongo-write\"})",
+          "expr": "sum(lightkeel_queue_ready{queue=~\"mongo-read|api-call|mongo-write\"})",
           "legendFormat": "",
           "refId": "A",
           "range": true
@@ -258,7 +258,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(volley_queue_running{queue=~\"mongo-read|api-call|mongo-write\"})",
+          "expr": "sum(lightkeel_queue_running{queue=~\"mongo-read|api-call|mongo-write\"})",
           "legendFormat": "",
           "refId": "A",
           "range": true
@@ -382,7 +382,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "volley_queue_ready{queue=~\"mongo-read|api-call|mongo-write\"}",
+          "expr": "lightkeel_queue_ready{queue=~\"mongo-read|api-call|mongo-write\"}",
           "legendFormat": "{{queue}}",
           "refId": "A",
           "range": true
@@ -464,7 +464,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "volley_queue_running{queue=~\"mongo-read|api-call|mongo-write\"}",
+          "expr": "lightkeel_queue_running{queue=~\"mongo-read|api-call|mongo-write\"}",
           "legendFormat": "{{queue}}",
           "refId": "A",
           "range": true
@@ -474,7 +474,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "volley_queue_max_running{queue=~\"mongo-read|api-call|mongo-write\"}",
+          "expr": "lightkeel_queue_max_running{queue=~\"mongo-read|api-call|mongo-write\"}",
           "legendFormat": "limit {{queue}}",
           "refId": "B",
           "range": true
@@ -556,7 +556,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (queue) (rate(volley_tasks_finished_total{queue=~\"mongo-read|api-call|mongo-write\"}[15s]))",
+          "expr": "sum by (queue) (rate(lightkeel_tasks_finished_total{queue=~\"mongo-read|api-call|mongo-write\"}[15s]))",
           "legendFormat": "{{queue}}",
           "refId": "A",
           "range": true
@@ -566,7 +566,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(volley_tasks_submitted_total{queue=\"mongo-read\"}[15s]))",
+          "expr": "sum(rate(lightkeel_tasks_submitted_total{queue=\"mongo-read\"}[15s]))",
           "legendFormat": "workflows submitted",
           "refId": "B",
           "range": true
@@ -829,7 +829,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(volley_tasks_retried_total{queue=~\"mongo-read|api-call|mongo-write\"}[15s]))",
+          "expr": "sum(rate(lightkeel_tasks_retried_total{queue=~\"mongo-read|api-call|mongo-write\"}[15s]))",
           "legendFormat": "retries",
           "refId": "A",
           "range": true
@@ -839,7 +839,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(volley_lease_expired_total{queue=~\"mongo-read|api-call|mongo-write\"}[15s]))",
+          "expr": "sum(rate(lightkeel_lease_expired_total{queue=~\"mongo-read|api-call|mongo-write\"}[15s]))",
           "legendFormat": "leases expired (worker died or stalled)",
           "refId": "B",
           "range": true
@@ -938,7 +938,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, queue) (rate(volley_task_queue_wait_seconds_bucket{queue=~\"mongo-read|api-call|mongo-write\"}[15s])))",
+          "expr": "histogram_quantile(0.95, sum by (le, queue) (rate(lightkeel_task_queue_wait_seconds_bucket{queue=~\"mongo-read|api-call|mongo-write\"}[15s])))",
           "legendFormat": "{{queue}}",
           "refId": "A",
           "range": true
@@ -1020,7 +1020,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, queue) (rate(volley_task_run_seconds_bucket{queue=~\"mongo-read|api-call|mongo-write\"}[15s])))",
+          "expr": "histogram_quantile(0.95, sum by (le, queue) (rate(lightkeel_task_run_seconds_bucket{queue=~\"mongo-read|api-call|mongo-write\"}[15s])))",
           "legendFormat": "{{queue}}",
           "refId": "A",
           "range": true
@@ -1102,7 +1102,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(volley_task_graph_total_seconds_bucket[15s])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(lightkeel_task_graph_total_seconds_bucket[15s])))",
           "legendFormat": "p50",
           "refId": "A",
           "range": true
@@ -1112,7 +1112,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(volley_task_graph_total_seconds_bucket[15s])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(lightkeel_task_graph_total_seconds_bucket[15s])))",
           "legendFormat": "p99",
           "refId": "B",
           "range": true
@@ -1485,7 +1485,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "volley_queue_max_running{queue=\"api-call\"}",
+          "expr": "lightkeel_queue_max_running{queue=\"api-call\"}",
           "legendFormat": "limit api-call",
           "refId": "B",
           "range": true
@@ -1567,7 +1567,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(volley_store_write_seconds_bucket[15s])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(lightkeel_store_write_seconds_bucket[15s])))",
           "legendFormat": "p50",
           "refId": "A",
           "range": true
@@ -1577,7 +1577,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(volley_store_write_seconds_bucket[15s])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(lightkeel_store_write_seconds_bucket[15s])))",
           "legendFormat": "p99",
           "refId": "B",
           "range": true
@@ -1659,7 +1659,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "volley_tasks_in_memory",
+          "expr": "lightkeel_tasks_in_memory",
           "legendFormat": "tasks",
           "refId": "A",
           "range": true
@@ -1741,7 +1741,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(volley_store_batch_changes_sum[15s])) / sum(rate(volley_store_batch_changes_count[15s]))",
+          "expr": "sum(rate(lightkeel_store_batch_changes_sum[15s])) / sum(rate(lightkeel_store_batch_changes_count[15s]))",
           "legendFormat": "average",
           "refId": "A",
           "range": true

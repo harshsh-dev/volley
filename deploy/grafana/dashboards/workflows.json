@@ -2,7 +2,7 @@
   "uid": "workflows",
   "title": "Workflows",
   "tags": [
-    "volley",
+    "lightkeel",
     "workflows"
   ],
   "timezone": "browser",
@@ -51,7 +51,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum(count_over_time({service_name=\"volley\"} | event=\"workflow_finished\" | state=\"succeeded\" [$__range])) or vector(0)",
+          "expr": "sum(count_over_time({service_name=\"lightkeel\"} | event=\"workflow_finished\" | state=\"succeeded\" [$__range])) or vector(0)",
           "refId": "A",
           "queryType": "instant",
           "maxLines": 1000
@@ -99,7 +99,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum(count_over_time({service_name=\"volley\"} | event=\"workflow_finished\" | state=\"failed\" [$__range])) or vector(0)",
+          "expr": "sum(count_over_time({service_name=\"lightkeel\"} | event=\"workflow_finished\" | state=\"failed\" [$__range])) or vector(0)",
           "refId": "A",
           "queryType": "instant",
           "maxLines": 1000
@@ -147,7 +147,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum(count_over_time({service_name=\"volley\"} | event=\"workflow_finished\" | state=~\"cancelled|expired\" [$__range])) or vector(0)",
+          "expr": "sum(count_over_time({service_name=\"lightkeel\"} | event=\"workflow_finished\" | state=~\"cancelled|expired\" [$__range])) or vector(0)",
           "refId": "A",
           "queryType": "instant",
           "maxLines": 1000
@@ -195,7 +195,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "max(max_over_time({service_name=\"volley\"} | event=\"workflow_finished\" | unwrap duration_ms [$__range]))",
+          "expr": "max(max_over_time({service_name=\"lightkeel\"} | event=\"workflow_finished\" | unwrap duration_ms [$__range]))",
           "refId": "A",
           "queryType": "instant",
           "maxLines": 1000
@@ -243,7 +243,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{service_name=\"volley\"} | event=\"workflow_submitted\" | workflow_id=~\"(?i).*${search:regex}.*\" or label=~\"(?i).*${search:regex}.*\"",
+          "expr": "{service_name=\"lightkeel\"} | event=\"workflow_submitted\" | workflow_id=~\"(?i).*${search:regex}.*\" or label=~\"(?i).*${search:regex}.*\"",
           "refId": "A",
           "queryType": "range",
           "maxLines": 1000
@@ -253,7 +253,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{service_name=\"volley\"} | event=\"workflow_finished\"",
+          "expr": "{service_name=\"lightkeel\"} | event=\"workflow_finished\"",
           "refId": "B",
           "queryType": "range",
           "maxLines": 5000

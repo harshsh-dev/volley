@@ -1,16 +1,16 @@
 # SDKs
 
 The [Java](java), [Python](python) and [Go](go) SDKs work the same way. The Rust one is in
-[`crates/volley-sdk`](../crates/volley-sdk/README.md).
+[`crates/lightkeel-sdk`](../crates/lightkeel-sdk/README.md).
 
 | In a handler | Java | Python | Go |
 | --- | --- | --- | --- |
 | What the task was submitted with | `ctx.input(Order.class)` | `ctx.input` | `e.Input(&order)` |
 | Result of an earlier block | `ctx.result("load", Order.class)` | `ctx.results["load"]` | `e.Result("load", &order)` |
 | The block's own payload | `ctx.payload(X.class)` | `ctx.payload` | `e.Payload(&x)` |
-| A step that is saved | `ctx.subBlock("pay", String.class, key -> ...)` | `ctx.sub_block("pay", lambda key: ...)` | `volley.SubBlock(ctx, e, "pay", func(key string) ...)` |
+| A step that is saved | `ctx.subBlock("pay", String.class, key -> ...)` | `ctx.sub_block("pay", lambda key: ...)` | `lightkeel.SubBlock(ctx, e, "pay", func(key string) ...)` |
 | Sleep without holding a worker | `ctx.sleep("wait", Duration.ofHours(1))` | `ctx.sleep("wait", 3600)` | `return nil, e.Sleep(ctx, "wait", time.Hour)` (when it is not nil) |
-| Fail without another try | `throw new FatalException("...")` | `raise FatalError("...")` | `return nil, volley.Fatal(err)` |
+| Fail without another try | `throw new FatalException("...")` | `raise FatalError("...")` | `return nil, lightkeel.Fatal(err)` |
 | In an `on_failure` step: what went wrong | `ctx.failure()` | `ctx.failure` | `e.Failure` |
 | Was the task cancelled? | `ctx.cancelled()` | `ctx.cancelled` | `ctx.Done()` |
 
@@ -44,9 +44,9 @@ client.run("orders", order, sequence("reserve", "charge"), new TaskOptions().onF
 client.run("orders", order, plan=sequence("reserve", "charge"), on_failure=sequence("refund", "release"))
 ```
 ```go
-client.Run(ctx, volley.Request{Queue: "orders", Payload: order,
-	Plan:      volley.Sequence(volley.Block("reserve"), volley.Block("charge")),
-	OnFailure: volley.Sequence(volley.Block("refund"), volley.Block("release"))})
+client.Run(ctx, lightkeel.Request{Queue: "orders", Payload: order,
+	Plan:      lightkeel.Sequence(lightkeel.Block("reserve"), lightkeel.Block("charge")),
+	OnFailure: lightkeel.Sequence(lightkeel.Block("refund"), lightkeel.Block("release"))})
 ```
 
 A failed charge may still have gone through, if only the answer got lost. So a refund step first asks the

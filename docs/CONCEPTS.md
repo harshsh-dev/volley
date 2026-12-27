@@ -1,4 +1,4 @@
-# How Volley works
+# How Lightkeel works
 
 ```mermaid
 flowchart LR
@@ -24,7 +24,7 @@ its state from PostgreSQL.
 | Pause, drain | Operators pause a queue (no new leases), drain it (no new tasks), and resume it; each action is audited and counted. See [`QUEUE_CONTROLS.md`](QUEUE_CONTROLS.md) |
 | Retry policies | Per task and per block: first wait, multiplier, longest wait, attempts, and errors that are never retried; shown in task details with the next retry time. See [`RETRY_POLICY.md`](RETRY_POLICY.md) |
 | Dead letters | A task that fails for good can be listed by queue, error and time, and replayed alone or in bulk; replays are linked to their original. See [`DEAD_LETTERS.md`](DEAD_LETTERS.md) |
-| Batch, outbox | `POST /v1/tasks:batch` submits up to 1,000 tasks at once. `volley-relay` submits an outbox table that a service writes in its own transactions; `volley-kafka-bridge` submits Kafka messages. See [`OUTBOX.md`](OUTBOX.md) |
+| Batch, outbox | `POST /v1/tasks:batch` submits up to 1,000 tasks at once. `lightkeel-relay` submits an outbox table that a service writes in its own transactions; `lightkeel-kafka-bridge` submits Kafka messages. See [`OUTBOX.md`](OUTBOX.md) |
 | Sync submit | `wait_ms` on submit: the call waits for the result (up to 30 s), else returns 202 with the current state |
 | Plan, block | A task can carry a `plan`: blocks in `sequence` or `parallel` (join `all`/`any`/`at_least`, `fail_fast`/`wait_all`). Each block is its own leased execution. See [`BLOCKS.md`](BLOCKS.md) |
 | Sub-block | A checkpointed step inside one execution (`ctx.sub_block`). A retry resumes after the last saved one |

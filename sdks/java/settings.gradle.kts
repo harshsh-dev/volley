@@ -1,1 +1,1 @@
-rootProject.name = "volley-sdk"
+rootProject.name = "lightkeel-sdk"

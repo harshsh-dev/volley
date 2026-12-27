@@ -1,4 +1,4 @@
-// Client and worker for Volley. `./gradlew test` builds and tests it (the tests need a server at
+// Client and worker for Lightkeel. `./gradlew test` builds and tests it (the tests need a server at
 // ORCH_URL); `./gradlew publishToMavenCentral` publishes it, see docs/RELEASING.md.
 plugins {
     `java-library`
@@ -49,11 +49,11 @@ mavenPublishing {
     if (providers.gradleProperty("signingInMemoryKey").isPresent) {
         signAllPublications()
     }
-    coordinates(project.group.toString(), "volley-sdk", project.version.toString())
+    coordinates(project.group.toString(), "lightkeel-sdk", project.version.toString())
     pom {
-        name = "Volley SDK"
-        description = "Client and worker for Volley, a task orchestrator"
-        url = "https://github.com/harshsh-dev/volley"
+        name = "Lightkeel SDK"
+        description = "Client and worker for Lightkeel, a task orchestrator"
+        url = "https://github.com/lightkeel/lightkeel"
         inceptionYear = "2026"
         licenses {
             license {
@@ -73,9 +73,9 @@ mavenPublishing {
             }
         }
         scm {
-            url = "https://github.com/harshsh-dev/volley"
-            connection = "scm:git:https://github.com/harshsh-dev/volley.git"
-            developerConnection = "scm:git:ssh://git@github.com/harshsh-dev/volley.git"
+            url = "https://github.com/lightkeel/lightkeel"
+            connection = "scm:git:https://github.com/lightkeel/lightkeel.git"
+            developerConnection = "scm:git:ssh://git@github.com/lightkeel/lightkeel.git"
         }
     }
 }
