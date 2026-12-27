@@ -1,6 +1,6 @@
 # Comparison with Temporal and Hatchet
 
-The same workloads against Volley, Temporal and Hatchet: one machine, one system at a
+The same workloads against Lightkeel, Temporal and Hatchet: one machine, one system at a
 time, each server and its PostgreSQL limited to 2 CPU and 2 GB. Steps do no work, so the numbers
 measure the orchestration itself. How it is run, versions and tuning:
 [bench/compare](../bench/compare/README.md). Raw results:
@@ -12,7 +12,7 @@ fan-out needed two fixes (below and in its [results file](../bench/compare/resul
 
 ## Results
 
-| Workload | Volley 0.4.0 | Temporal 1.29.3 | Hatchet (lite, 2026-12-07) |
+| Workload | Lightkeel 0.4.0 | Temporal 1.29.3 | Hatchet (lite, 2026-12-07) |
 | --- | --- | --- | --- |
 | **Submit** 100,000, 64 clients | **27,370/s**, p50 2.2 ms, p99 5.4 ms | 397/s, p50 120 ms, p99 563 ms | 823/s, p50 6.1 ms, p99 574 ms |
 | **Drain** 100,000, 1,000 slots | **23,218/s** (4.3 s) | 67/s (25 min) | 383/s (261 s) |
@@ -30,19 +30,19 @@ Errors: none in any completed phase. Every system acknowledged every submit, inc
 
 Mean CPU (cores) and peak memory, server and database, from `docker stats`.
 
-| Phase | Volley | Temporal | Hatchet |
+| Phase | Lightkeel | Temporal | Hatchet |
 | --- | --- | --- | --- |
 | Submit | server 0.76, 35 MB; db 0.70, 82 MB | server 1.13, 1,854 MB; db 2.01, 820 MB | server 1.07, 195 MB; db 1.79, 1,253 MB |
 | Drain | server 1.25, 135 MB; db 1.03, 122 MB | server 1.81, 2,019 MB; db 1.15, 963 MB | server 1.66, 1,395 MB; db 1.96, 1,817 MB |
 | Three steps, 200 callers | server 1.03, 192 MB; db 0.97, 156 MB | server 1.83, 1,958 MB; db 0.65, 941 MB | server 0.78, 1,145 MB; db 2.02, 2,047 MB |
 
-Volley's phases lasted 2 to 4 seconds, and `docker stats` gives a sample about every 3
+Lightkeel's phases lasted 2 to 4 seconds, and `docker stats` gives a sample about every 3
 seconds, so its figures are one sample each: indicative only. Temporal's and Hatchet's phases ran for
 minutes and have dozens of samples.
 
 ## What limits each system here
 
-- **Volley** stayed below both CPU limits in every phase: server about 1.2 of 2 cores,
+- **Lightkeel** stayed below both CPU limits in every phase: server about 1.2 of 2 cores,
   PostgreSQL about 1. The client was not the limit either: 64 submitters at p50 2.2 ms.
 - **Temporal** was limited by PostgreSQL while submitting (2.0 of 2 cores), and by its server while running: about
   1.8 cores, memory near the 2 GB limit with 100,000 open workflows. In a first run without `GOMEMLIMIT`
@@ -56,12 +56,12 @@ minutes and have dozens of samples.
 
 - **Units differ.** Temporal has no plain task: one unit is a workflow running one activity, which
   takes two workflow tasks and an activity task and writes a history. That is how Temporal works,
-  and what a user would run. Hatchet and Volley run one task.
+  and what a user would run. Hatchet and Lightkeel run one task.
 - **Result or last step.** "Result" is until the caller has the workflow's result; "last step ran" is
   until the third step ran on the worker, leaving out how each system delivers the result.
 - **Hatchet's fan-out parent holds a worker slot** while it waits for its children; this
   orchestrator's parent waits without a worker, Temporal's parent workflow without a slot.
-- **Crash.** Submitters and workers keep running through the kill and retry. Volley ran
+- **Crash.** Submitters and workers keep running through the kill and retry. Lightkeel ran
   all 20,000; 16 ran twice. To keep polls fast, the server hands out a task before the lease is
   saved; submits and completions wait for PostgreSQL, leases do not. The 16 were handed out in the
   last few milliseconds before the kill: the workers ran them, but after the restart the tasks were
@@ -74,7 +74,7 @@ minutes and have dozens of samples.
   pending-children limit, `GOMEMLIMIT`, the best shard count of three tried, and a tree for the
   fan-out (a flat parent of 10,000 children fails on Temporal with PostgreSQL: one update exceeds
   PostgreSQL's 65,535 parameters, and the history exceeds Temporal's 51,200 events); see
-  [bench/compare](../bench/compare/README.md). Hatchet and Volley ran with defaults.
+  [bench/compare](../bench/compare/README.md). Hatchet and Lightkeel ran with defaults.
   Experts in either system may get more out of it.
 - **One machine, one run.** Everything shares an M4 laptop under Docker Desktop. Absolute numbers will
   differ on servers; the order of magnitude between the systems is the point.
@@ -82,11 +82,11 @@ minutes and have dozens of samples.
 ## Repeat it
 
 ```sh
-docker build -t volley:dev .     # from the repository root
-bench/compare/run.sh volley
+docker build -t lightkeel:dev .     # from the repository root
+bench/compare/run.sh lightkeel
 bench/compare/run.sh temporal
 bench/compare/run.sh hatchet
 ```
 
 Each run starts a fresh stack, writes `bench/compare/results/<system>.json` and removes the stack.
-Temporal takes about 40 minutes, Hatchet about 30, Volley under one.
+Temporal takes about 40 minutes, Hatchet about 30, Lightkeel under one.

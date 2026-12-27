@@ -1,3 +1,3 @@
-module github.com/harshsh-dev/volley/sdks/go
+module github.com/lightkeel/lightkeel/sdks/go
 
 go 1.22

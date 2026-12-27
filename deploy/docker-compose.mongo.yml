@@ -32,7 +32,7 @@ services:
     mem_limit: 768m
 
   pricing-api:
-    image: volley:dev
+    image: lightkeel:dev
     command: ["mongo-demo", "api"]
     environment:
       <<: *app-env
@@ -42,7 +42,7 @@ services:
     depends_on: [otel-collector]
 
   mongo-worker:
-    image: volley:dev
+    image: lightkeel:dev
     command: ["mongo-demo", "worker"]
     environment:
       <<: *app-env
@@ -55,7 +55,7 @@ services:
     restart: unless-stopped
 
   mongo-load:
-    image: volley:dev
+    image: lightkeel:dev
     profiles: ["load"]
     entrypoint: ["mongo-demo", "load"]
     environment:

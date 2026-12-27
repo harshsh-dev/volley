@@ -13,9 +13,9 @@ Goal: one process end to end, observable, with the core scheduling semantics cor
 
 | Piece | Scope |
 | --- | --- |
-| `volley-core` | Scheduler state machine: per-queue `max_running` permits, concurrency keys (`max_per_key`), priority then FIFO, leases + heartbeats + expiry, retries with exponential backoff, dead-letter (`failed`), start deadlines, idempotency keys, cancel, retention. Pure and deterministic (time passed in). |
-| `volley-server` | axum HTTP/JSON API v1, long-poll dispatch with credits, synchronous submit (`wait_ms`), Prometheus `/metrics`, OTLP traces with W3C context continued from callers. |
-| `volley-sdk` | Rust `Client` (submit, submit_and_wait, get, cancel, configure_queue) and `Worker` (credits-based pull, heartbeats, cancellation, trace propagation). |
+| `lightkeel-core` | Scheduler state machine: per-queue `max_running` permits, concurrency keys (`max_per_key`), priority then FIFO, leases + heartbeats + expiry, retries with exponential backoff, dead-letter (`failed`), start deadlines, idempotency keys, cancel, retention. Pure and deterministic (time passed in). |
+| `lightkeel-server` | axum HTTP/JSON API v1, long-poll dispatch with credits, synchronous submit (`wait_ms`), Prometheus `/metrics`, OTLP traces with W3C context continued from callers. |
+| `lightkeel-sdk` | Rust `Client` (submit, submit_and_wait, get, cancel, configure_queue) and `Worker` (credits-based pull, heartbeats, cancellation, trace propagation). |
 | `demo-client` | External-service simulation: wave-shaped load, keyed tasks, failures, sync calls. |
 | `deploy/` | Docker Compose: orchestrator, demo client, OTel Collector (+ span metrics), Jaeger, Prometheus, Grafana with a provisioned dashboard. |
 
@@ -26,10 +26,10 @@ a trace spans client, orchestrator and worker; dashboard populated from Promethe
 
 | Piece | Scope |
 | --- | --- |
-| `volley-core` | Scheduler records every change (`drain_changes`) and rebuilds exact state from rows (`Scheduler::restore`): leases, backoff, key order, idempotency, retention. Lease tokens never repeat across restarts. |
-| `volley-store` | `Store` port (`load`, `apply`) and PostgreSQL adapter: sqlx migrations, one transaction per batch, `UNNEST` array upserts. |
-| `volley-server` | Single ordered writer with group commit; submit, complete, cancel and configure reply after commit (503 if the store is down); lease and heartbeat writes in the background; restore on start; store metrics and dashboard row. |
-| `volley-bench` | Load tool for submit throughput/latency and end-to-end execution rate. |
+| `lightkeel-core` | Scheduler records every change (`drain_changes`) and rebuilds exact state from rows (`Scheduler::restore`): leases, backoff, key order, idempotency, retention. Lease tokens never repeat across restarts. |
+| `lightkeel-store` | `Store` port (`load`, `apply`) and PostgreSQL adapter: sqlx migrations, one transaction per batch, `UNNEST` array upserts. |
+| `lightkeel-server` | Single ordered writer with group commit; submit, complete, cancel and configure reply after commit (503 if the store is down); lease and heartbeat writes in the background; restore on start; store metrics and dashboard row. |
+| `lightkeel-bench` | Load tool for submit throughput/latency and end-to-end execution rate. |
 
 Design choice: the scheduler stays in memory and makes every decision; Postgres is a write-through log of
 task snapshots, not a queue that workers claim from (`FOR UPDATE SKIP LOCKED`). That keeps dispatch
@@ -49,10 +49,10 @@ Design and usage: [`BLOCKS.md`](BLOCKS.md).
 
 | Piece | Scope |
 | --- | --- |
-| `volley-core` | `plan` module: `Step` (block, sequence, parallel with join and on_failure), validation, and `Graph`, a pure state machine with decided-is-final semantics. Scheduler runs blocks as executions (inheriting the task's place in line), advances plans as blocks finish, cancels and skips, holds task-level concurrency keys across all blocks, records sub-block checkpoints fenced by the lease token. |
-| `volley-store` | Migration 0002: `volley_task_graphs` snapshot table, `parent_id`, `block`, `checkpoints` on `volley_tasks`. Same group commit. |
-| `volley-server` | `plan` on submit, `blocks` in task views, `POST /v1/tasks/{id}/checkpoint` (durable), metrics, lib target for in-process tests. |
-| `volley-sdk` | `TaskContext::sub_block` (skip if saved, idempotency key, durable checkpoint, abandon on lease loss), block name, task input, earlier results, fencing token. |
+| `lightkeel-core` | `plan` module: `Step` (block, sequence, parallel with join and on_failure), validation, and `Graph`, a pure state machine with decided-is-final semantics. Scheduler runs blocks as executions (inheriting the task's place in line), advances plans as blocks finish, cancels and skips, holds task-level concurrency keys across all blocks, records sub-block checkpoints fenced by the lease token. |
+| `lightkeel-store` | Migration 0002: `lightkeel_task_graphs` snapshot table, `parent_id`, `block`, `checkpoints` on `lightkeel_tasks`. Same group commit. |
+| `lightkeel-server` | `plan` on submit, `blocks` in task views, `POST /v1/tasks/{id}/checkpoint` (durable), metrics, lib target for in-process tests. |
+| `lightkeel-sdk` | `TaskContext::sub_block` (skip if saved, idempotency key, durable checkpoint, abandon on lease loss), block name, task input, earlier results, fencing token. |
 | Demo and dashboard | Order flow with parallel blocks and sub-blocks; "Multi-block tasks and sub-blocks" row. |
 
 Acceptance (met): worker killed mid-block resumes on another worker with each side effect run once; `kill -9`

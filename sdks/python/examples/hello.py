@@ -1,6 +1,6 @@
 """One worker and one workflow of two blocks. Start an orchestrator, then run this file."""
 
-from volley import Client, Worker, sequence
+from lightkeel import Client, Worker, sequence
 
 client = Client.from_env()  # ORCH_URL and API_TOKEN
 worker = Worker(client, "greetings")

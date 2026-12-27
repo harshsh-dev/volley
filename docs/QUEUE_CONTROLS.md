@@ -27,7 +27,7 @@ in the body or as the `X-Actor` header. `reason` is optional.
 - **What waits while paused:** ready tasks, retries whose backoff ended, tasks whose timer fired,
   and the next blocks of multi-block tasks. Start deadlines still count: a task whose
   `start_deadline_ms` passes while the queue is paused expires.
-- **Refused submits answer `503 queue_closed`.** That is not the task's fault. `volley-relay` keeps the
+- **Refused submits answer `503 queue_closed`.** That is not the task's fault. `lightkeel-relay` keeps the
   outbox row, and the Kafka bridge doesn't commit the offset; both send it again after the
   resume. The SDKs retry for 15 s, then report the error. A submit whose idempotency key is
   already known still answers `200` with its task, so retries of earlier submits succeed.
@@ -49,15 +49,15 @@ GET /v1/audit?queue=payments&limit=50
 ```
 
 Entries are listed newest first. Pass `next` as `before` for older entries. With PostgreSQL the
-log (`volley_audit`) is kept until you delete rows yourself; in memory, the newest 10,000 are kept.
-Each action is also logged under the target `volley::audit`.
+log (`lightkeel_audit`) is kept until you delete rows yourself; in memory, the newest 10,000 are kept.
+Each action is also logged under the target `lightkeel::audit`.
 
 ## Metrics
 
 | Metric | Meaning |
 | --- | --- |
-| `volley_queue_controls_total{queue, action}` | Actions taken |
-| `volley_queue_paused{queue}` | 1 while paused |
-| `volley_queue_rejecting_submits{queue}` | 1 while new tasks are refused |
+| `lightkeel_queue_controls_total{queue, action}` | Actions taken |
+| `lightkeel_queue_paused{queue}` | 1 while paused |
+| `lightkeel_queue_rejecting_submits{queue}` | 1 while new tasks are refused |
 
 `GET /v1/queues` shows `paused` and `reject_submits` per queue as well.

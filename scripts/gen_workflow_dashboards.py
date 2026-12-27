@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generates deploy/grafana/dashboards/workflows.json (the list) and workflow.json (one
 workflow: timeline, history and logs per activity). Edit here, then re-run.
-The log fields come from crates/volley-server/src/history.rs; see docs/WORKFLOW_UI.md."""
+The log fields come from crates/lightkeel-server/src/history.rs; see docs/WORKFLOW_UI.md."""
 import json, pathlib
 
 DS = {"type": "loki", "uid": "loki"}
@@ -41,7 +41,7 @@ def numbers(*fields):
 def dashboard(uid, title, panels, variables, time_from, refresh, links=()):
     for i, p in enumerate(panels, 1):
         p["id"] = i
-    dash = {"uid": uid, "title": title, "tags": ["volley", "workflows"], "timezone": "browser", "schemaVersion": 39,
+    dash = {"uid": uid, "title": title, "tags": ["lightkeel", "workflows"], "timezone": "browser", "schemaVersion": 39,
             "version": 1, "refresh": refresh, "time": {"from": time_from, "to": "now"}, "links": list(links),
             "templating": {"list": variables}, "panels": panels}
     out = pathlib.Path(__file__).resolve().parent.parent / f"deploy/grafana/dashboards/{uid}.json"
@@ -53,7 +53,7 @@ def textbox(name, label, value="", hide=0, desc=""):
             "hide": hide, "description": desc}
 
 # ---------- the list ----------
-ORCH = '{service_name="volley"}'
+ORCH = '{service_name="lightkeel"}'
 MATCH = '| workflow_id=~"(?i).*${search:regex}.*" or label=~"(?i).*${search:regex}.*"'
 OPEN = "/d/workflow?var-workflow=${__data.fields[\"Workflow ID\"]}&var-trace=${__data.fields.Trace}&from=${__data.fields.from}&to=${__data.fields.to}"
 
@@ -89,7 +89,7 @@ list_panels = [
 ]
 # ---------- one workflow ----------
 MINE = '{service_name=~".+"} | workflow_id="$workflow"'
-HISTORY = f'{MINE} | scope_name="volley::history"'
+HISTORY = f'{MINE} | scope_name="lightkeel::history"'
 # Other services know the trace, not the workflow.
 LOGS = '{service_name=~".+"} | workflow_id="$workflow" or trace_id="$trace"'
 ONE = '| activity=~"${activity:raw}"'
@@ -129,7 +129,7 @@ detail = [
           {"showTime": True, "sortOrder": "Ascending", "enableLogDetails": True, "wrapLogMessage": True, "prettifyLogMessage": False, "showLabels": False, "dedupStrategy": "none", "displayedFields": ["___LOG_LINE_BODY___"]},
           desc="Everything logged inside the activity, including your handler's own tracing::info! lines. Open a line for all its fields and a link to its trace."),
 ]
-BY_ID = JAEGER + "/search?service=volley&lookback=2d&limit=20&tags=%7B%22workflow.id%22%3A%22${workflow}%22%7D"
+BY_ID = JAEGER + "/search?service=lightkeel&lookback=2d&limit=20&tags=%7B%22workflow.id%22%3A%22${workflow}%22%7D"
 
 if __name__ == "__main__":
     dashboard("workflows", "Workflows", list_panels, [textbox("search", "Search ID or key")], "now-15m", "10s")

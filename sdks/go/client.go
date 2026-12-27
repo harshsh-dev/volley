@@ -1,6 +1,6 @@
-// Package volley is the client and worker for Volley, a task orchestrator.
+// Package lightkeel is the client and worker for Lightkeel, a task orchestrator.
 // It needs only the standard library.
-package volley
+package lightkeel
 
 import (
 	"bytes"

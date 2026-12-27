@@ -1,7 +1,7 @@
 apiVersion: 1
 providers:
-  - name: volley
-    folder: Volley
+  - name: lightkeel
+    folder: Lightkeel
     type: file
     disableDeletion: false
     options:

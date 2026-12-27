@@ -1,4 +1,4 @@
-# PROGRESS — volley
+# PROGRESS — lightkeel (formerly volley)
 
 Bookkeeping so any session can resume. Update at every checkpoint. Newest notes at the top of "Log".
 
@@ -12,7 +12,7 @@ timeouts, dynamic fan-out). Ask Harsh which.
 ## Where things are
 - Code (working copy): `/home/user/volley` (container disk, may be lost)
 - Durable copy: `/mnt/project-files/volley/` (synced at checkpoints, no `target/`), git history in `/mnt/project-files/volley.git.bundle` (`git clone <bundle>`)
-- GitHub: https://github.com/harshsh-dev/volley (private, `main`). Source of truth from now on.
+- GitHub: https://github.com/lightkeel/lightkeel (`main`), moved from harshsh-dev/volley. Source of truth.
 - Architecture doc: https://claude.ai/artifact/KSaMuN5B8ste2ma11jEThP
 - Plan: `docs/DEVELOPMENT_PLAN.md`
 
@@ -69,6 +69,9 @@ Single orchestrator node owns the DB in this slice (sharding is Slice 4).
 - Metrics: native Prometheus endpoint; traces: OTLP -> Collector -> Jaeger.
 
 ## Log
+- 2026-12-27: Renamed Volley to Lightkeel (0.6.0): crates `lightkeel-*`, Python `lightkeel-sdk`, Java `io.github.lightkeel`,
+  Go `github.com/lightkeel/lightkeel/sdks/go`, metrics `lightkeel_*`. Migration 0016 renames the `volley_*` tables;
+  the outbox relay refuses to start beside a `volley_outbox` or `wo_outbox`. Entries below use the names of their day.
 - 2026-12-18: Slice 2b done (blocks). Bench: 3 sequential blocks 1.7 ms p50 at 1 caller, 3.5k tasks/s at 200; each sub-block
   ~1 ms durable write. kill -9 crash test: 2,000 tasks all succeed, ~33/24,000 sub-blocks repeat (uncommitted checkpoints).
   Gotchas: host glibc 2.39 > bookworm, so for local compose runs build on host and wrap in `FROM ubuntu:24.04`

@@ -32,7 +32,7 @@ func newTemporal(ctx context.Context) (System, error) {
 }
 
 func (s *temporalSystem) Containers() (string, string) {
-	return "volley-compare-temporal-1", "volley-compare-temporal-db-1"
+	return "lightkeel-compare-temporal-1", "lightkeel-compare-temporal-db-1"
 }
 
 func StepActivity(ctx context.Context, i int) error {

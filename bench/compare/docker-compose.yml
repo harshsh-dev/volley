@@ -1,7 +1,7 @@
 # Each system with its own PostgreSQL 17 and the same limits. Run one profile at a time:
-#   docker compose -p volley-compare --profile volley up -d        (or temporal, hatchet)
+#   docker compose -p lightkeel-compare --profile lightkeel up -d        (or temporal, hatchet)
 # See README.md.
-name: volley-compare
+name: lightkeel-compare
 
 x-limits: &limits
   cpus: 2
@@ -18,20 +18,20 @@ x-db: &db
     retries: 60
 
 services:
-  volley-db:
+  lightkeel-db:
     <<: *db
-    profiles: ["volley"]
-  volley:
-    profiles: ["volley"]
-    image: volley:dev
+    profiles: ["lightkeel"]
+  lightkeel:
+    profiles: ["lightkeel"]
+    image: lightkeel:dev
     <<: *limits
     environment:
-      DATABASE_URL: postgres://postgres:bench@volley-db:5432/postgres
+      DATABASE_URL: postgres://postgres:bench@lightkeel-db:5432/postgres
       BIND_ADDR: 0.0.0.0:8080
       RUST_LOG: warn
     ports: ["127.0.0.1:18080:8080"]
     depends_on:
-      volley-db: { condition: service_healthy }
+      lightkeel-db: { condition: service_healthy }
 
   temporal-db:
     <<: *db

@@ -1,0 +1,36 @@
+[package]
+name = "lightkeel-outbox"
+description = "Transactional enqueue for Lightkeel: an outbox table and the relay that submits it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+rust-version.workspace = true
+
+[features]
+# The Kafka source and the `lightkeel-kafka-bridge` binary. Builds librdkafka (needs a C compiler).
+kafka = ["dep:rdkafka"]
+
+[[bin]]
+name = "lightkeel-kafka-bridge"
+required-features = ["kafka"]
+
+[dependencies]
+rdkafka = { version = "0.40.0", optional = true }
+serde_json = "1.0.157"
+sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio", "json"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "time", "signal"] }
+tracing = "0.1.45"
+lightkeel-sdk = { version = "0.6.0", path = "../lightkeel-sdk" }
+lightkeel-telemetry = { version = "0.6.0", path = "../lightkeel-telemetry" }
+
+[dev-dependencies]
+uuid = { version = "1.26.1", features = ["v4"] }
+lightkeel-core = { version = "0.6.0", path = "../lightkeel-core" }
+lightkeel-server = { version = "0.6.0", path = "../lightkeel-server" }
+lightkeel-store = { version = "0.6.0", path = "../lightkeel-store" }
+axum = "0.8.9"
+
+[lints]
+workspace = true

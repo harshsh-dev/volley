@@ -81,7 +81,7 @@ fails, `error` names the first failed block. `wait_ms` waits for the whole task.
 - **Ordering**: a block takes its task's place in line, so tasks already started finish ahead of tasks
   submitted later. Under sustained overload this halves the time of multi-block tasks compared with
   chaining steps as separate tasks; plain tasks submitted later wait correspondingly longer (simulation in
-  `crates/volley-core/src/graph_tests.rs`).
+  `crates/lightkeel-core/src/graph_tests.rs`).
 
 ## When a task fails: `on_failure`
 
@@ -146,7 +146,7 @@ as for a cancel (Go cancels its context; Python and Java set the context's cance
 result. A handler that ignores the signal keeps running, so its work should be safe to repeat, as for any
 retry. A result that arrives before the reaper notices the
 timeout (within 100 ms) is still accepted. Deadlines are stored with the execution and survive restarts;
-`volley_task_timeouts_total{queue,block,kind}` counts them (`kind` is `attempt` or `total`; `block` is the queue for a task without a plan). Time spent waiting to
+`lightkeel_task_timeouts_total{queue,block,kind}` counts them (`kind` is `attempt` or `total`; `block` is the queue for a task without a plan). Time spent waiting to
 start is limited by `start_deadline_ms` instead.
 
 ## Timers: delayed start and durable sleep
@@ -178,7 +178,7 @@ once. Cancelling a sleeping execution ends it at once.
 
 Wake-up times are stored with the execution, so sleeps and delays survive restarts of the orchestrator
 and of the workers. The reaper fires timers within about 100 ms of their time:
-`volley_timer_wake_lag_seconds{queue}` shows how late, and `volley_queue_sleeping{queue}` how many are waiting.
+`lightkeel_timer_wake_lag_seconds{queue}` shows how late, and `lightkeel_queue_sleeping{queue}` how many are waiting.
 A delay or sleep is at most 365 days.
 
 ## Child tasks: dynamic fan-out
@@ -234,7 +234,7 @@ async fn handle(&self, mut ctx: TaskContext) -> Result<Value, HandlerError> {
   counting while the parent waits: when it runs out, the parent fails and its children are
   cancelled (unless abandoned).
 
-`volley_child_joins_total{queue,outcome}` counts decided joins; children count in the per-queue metrics of
+`lightkeel_child_joins_total{queue,outcome}` counts decided joins; children count in the per-queue metrics of
 their queues, and run in the parent's trace. The Rust SDK supports child tasks; the Go, Java and
 Python SDKs do not yet. A server without this feature answers `404` to these calls.
 
@@ -281,8 +281,8 @@ If a handler returns such a value, the SDK reports the execution as failed inste
 
 ## Durability
 
-Blocks are ordinary executions in `volley_tasks` (with `parent_id`, `block` and `checkpoints` columns);
-the plan and per-block progress are a snapshot in `volley_task_graphs`. Both are written by the same
+Blocks are ordinary executions in `lightkeel_tasks` (with `parent_id`, `block` and `checkpoints` columns);
+the plan and per-block progress are a snapshot in `lightkeel_task_graphs`. Both are written by the same
 group-commit writer, in the same transaction as the change that caused them, so the plan and its blocks
 never disagree after a crash. On start the orchestrator restores tasks waiting for their key, running
 blocks with their leases, and checkpoints.
@@ -305,10 +305,10 @@ in [benchmarks](benchmarks.md).
 
 | Metric | Meaning |
 | --- | --- |
-| `volley_task_graphs_finished_total{state}` | Tasks with a plan reaching a terminal state |
-| `volley_task_graph_total_seconds{state}` | Submit to terminal state for those tasks |
-| `volley_checkpoints_total{queue}` | Sub-block checkpoints recorded |
-| `volley_child_joins_total{queue,outcome}` | Groups of child tasks whose join was decided |
+| `lightkeel_task_graphs_finished_total{state}` | Tasks with a plan reaching a terminal state |
+| `lightkeel_task_graph_total_seconds{state}` | Submit to terminal state for those tasks |
+| `lightkeel_checkpoints_total{queue}` | Sub-block checkpoints recorded |
+| `lightkeel_child_joins_total{queue,outcome}` | Groups of child tasks whose join was decided |
 
 Blocks also count as executions in all the per-queue metrics. Traces: every block runs in the trace of
 the submit call (`execute <queue> <block>` spans), with a `sub-block <name>` span per sub-block.

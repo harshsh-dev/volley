@@ -5,8 +5,8 @@ Three tools for services that today publish to a broker and consume with their o
 | Need | Tool |
 | --- | --- |
 | Many tasks at once | `POST /v1/tasks:batch`, `submit_batch` in every SDK |
-| The task exists if, and only if, my database transaction commits | The outbox table and `volley-relay` |
-| Keep producing to Kafka for now | `volley-kafka-bridge` |
+| The task exists if, and only if, my database transaction commits | The outbox table and `lightkeel-relay` |
+| Keep producing to Kafka for now | `lightkeel-kafka-bridge` |
 
 ## Batch submit
 
@@ -36,7 +36,7 @@ task, in order:
 | --- | --- |
 | Rust | `client.submit_batch(&requests).await?` → `Vec<Result<TaskView, ClientError>>` |
 | Python | `client.submit_batch([{"queue": "q", "payload": 1}, ...])` → list of `Task` or `ApiError` |
-| Go | `client.SubmitBatch(ctx, []volley.Request{...})` → `[]volley.BatchResult{Task, Err}` |
+| Go | `client.SubmitBatch(ctx, []lightkeel.Request{...})` → `[]lightkeel.BatchResult{Task, Err}` |
 | Java | `client.submitBatch(List.of(NewTask.of("q", 1)))` → `List<BatchResult>` |
 
 The SDKs split larger lists into requests of 1,000, retry transient failures (also `429` of single tasks) for
@@ -53,28 +53,28 @@ holds and deletes it. If your transaction rolls back, there is no task; if it co
 ```sql
 BEGIN;
 INSERT INTO orders (id, customer) VALUES (42, 'ada');
-INSERT INTO volley_outbox (task) VALUES ('{"queue": "orders", "payload": {"order": 42}, "concurrency_key": "ada"}');
+INSERT INTO lightkeel_outbox (task) VALUES ('{"queue": "orders", "payload": {"order": 42}, "concurrency_key": "ada"}');
 COMMIT;
 ```
 
-From Rust, `volley_outbox::enqueue(&mut *tx, "volley_outbox", &request)` does the insert.
+From Rust, `lightkeel_outbox::enqueue(&mut *tx, "lightkeel_outbox", &request)` does the insert.
 
 Run the relay next to your service:
 
 ```bash
-OUTBOX_DATABASE_URL=postgres://.../shop ORCH_URL=http://orch:8080 volley-relay
+OUTBOX_DATABASE_URL=postgres://.../shop ORCH_URL=http://orch:8080 lightkeel-relay
 ```
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `OUTBOX_DATABASE_URL` | required | Your service's database |
-| `OUTBOX_TABLE` | `volley_outbox` | The table; `<table>_failed` holds refused rows |
+| `OUTBOX_TABLE` | `lightkeel_outbox` | The table; `<table>_failed` holds refused rows |
 | `OUTBOX_SETUP` | `true` | Create the tables and the trigger that wakes the relay, if missing |
 | `OUTBOX_BATCH` | 1000 | Rows per submit |
 | `ORCH_URL`, `API_TOKEN` | | As for the SDKs; several addresses with standbys |
 
 Upgrading from 0.4.0, where the default table was `wo_outbox`: stop the relays, then rename it and
-its `_failed` table to `volley_outbox` and `volley_outbox_failed` (or keep it and set
+its `_failed` table to `lightkeel_outbox` and `lightkeel_outbox_failed` (or keep it and set
 `OUTBOX_TABLE=wo_outbox`). Stop them first: the table name is part of each row's idempotency key, so a
 row sent just before the rename would get a new key after it. A relay on the default refuses to start
 while only `wo_outbox` exists, because the service would keep writing there.
@@ -93,14 +93,14 @@ Guarantees:
 Tested by killing the active relay (SIGKILL) 8 times while 3,000 orders were written and run: each order ran once,
 and the orders of each key in order.
 
-Other sources implement the `volley_outbox::Source` trait and run with `volley_outbox::Relay`.
+Other sources implement the `lightkeel_outbox::Source` trait and run with `lightkeel_outbox::Relay`.
 
 ## Kafka bridge
 
 Keep producing to Kafka and let the orchestrator run the consumers' work:
 
 ```bash
-KAFKA_BROKERS=kafka:9092 KAFKA_TOPICS=orders ORCH_URL=http://orch:8080 volley-kafka-bridge
+KAFKA_BROKERS=kafka:9092 KAFKA_TOPICS=orders ORCH_URL=http://orch:8080 lightkeel-kafka-bridge
 ```
 
 Each message becomes a task in the queue named after the topic (`BRIDGE_QUEUE` to change it), with the message
@@ -110,7 +110,7 @@ Configure the queue with `max_per_key: 1` to run the messages of a key one at a 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `KAFKA_BROKERS`, `KAFKA_TOPICS` | required | Brokers, and topics separated by commas |
-| `KAFKA_GROUP` | `volley-bridge` | Consumer group. Run several bridges in one group to share the partitions |
+| `KAFKA_GROUP` | `lightkeel-bridge` | Consumer group. Run several bridges in one group to share the partitions |
 | `BRIDGE_QUEUE` | the topic | Queue for the tasks |
 | `BRIDGE_FORMAT` | `payload` | `payload`: the value is the payload (JSON, else a string). `task`: the value is a whole task as JSON |
 | `BRIDGE_KEY_AS_CONCURRENCY_KEY` | `true` | Use the message key as concurrency key |
@@ -127,7 +127,7 @@ Tested with 4,000 messages of 20 keys on 4 partitions and two bridges, one kille
 once, the messages of each key in order.
 
 Build it with the `kafka` feature (it builds librdkafka, which needs a C compiler):
-`cargo build --release -p volley-outbox --features kafka`.
+`cargo build --release -p lightkeel-outbox --features kafka`.
 
 ## Limits
 

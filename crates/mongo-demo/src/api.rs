@@ -75,7 +75,7 @@ async fn quote(
     Json(q): Json<Quote>,
 ) -> (StatusCode, Json<Value>) {
     let span = tracing::info_span!("POST /quote", otel.kind = "server", amount = q.amount);
-    let parent = volley_telemetry::context_from_headers(
+    let parent = lightkeel_telemetry::context_from_headers(
         headers
             .iter()
             .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str(), v))),
