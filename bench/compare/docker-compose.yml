@@ -1,7 +1,7 @@
 # Each system with its own PostgreSQL 17 and the same limits. Run one profile at a time:
-#   docker compose -p wo-compare --profile wo up -d        (or temporal, hatchet)
+#   docker compose -p volley-compare --profile volley up -d        (or temporal, hatchet)
 # See README.md.
-name: wo-compare
+name: volley-compare
 
 x-limits: &limits
   cpus: 2
@@ -18,20 +18,20 @@ x-db: &db
     retries: 60
 
 services:
-  wo-db:
+  volley-db:
     <<: *db
-    profiles: ["wo"]
-  wo:
-    profiles: ["wo"]
-    image: worker-orchestrator:dev
+    profiles: ["volley"]
+  volley:
+    profiles: ["volley"]
+    image: volley:dev
     <<: *limits
     environment:
-      DATABASE_URL: postgres://postgres:bench@wo-db:5432/postgres
+      DATABASE_URL: postgres://postgres:bench@volley-db:5432/postgres
       BIND_ADDR: 0.0.0.0:8080
       RUST_LOG: warn
     ports: ["127.0.0.1:18080:8080"]
     depends_on:
-      wo-db: { condition: service_healthy }
+      volley-db: { condition: service_healthy }
 
   temporal-db:
     <<: *db

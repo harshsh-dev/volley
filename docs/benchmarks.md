@@ -2,12 +2,12 @@
 
 Numbers are from a small shared machine: **4 vCPU, 16 GB**, with the orchestrator, PostgreSQL 17 (Docker,
 default settings except `max_wal_size=2GB`) and the load tool all on the same host. Treat them as a floor,
-not a ceiling. Reproduce with `wo-bench` (see `crates/wo-bench/src/main.rs` for options).
+not a ceiling. Reproduce with `volley-bench` (see `crates/volley-bench/src/main.rs` for options).
 
 ```sh
-cargo build --release -p wo-server -p wo-bench
-DATABASE_URL=postgres://wo:wo@localhost:5432/bench ./target/release/wo-server &
-SECS=15 ./target/release/wo-bench
+cargo build --release -p volley-server -p volley-bench
+DATABASE_URL=postgres://volley:volley@localhost:5432/bench ./target/release/volley-server &
+SECS=15 ./target/release/volley-bench
 ```
 
 `submit` = 64 concurrent clients submitting back to back. With a store, a reply means the task was
@@ -37,8 +37,8 @@ default settings, on a 10-core, 16 GB laptop. 5 million tasks submitted through 
 restarted with all of them waiting, then drained. RSS of the orchestrator sampled every 0.5 s.
 
 ```sh
-TOTAL=5000000 PHASE=submit ./target/release/wo-bench   # then restart wo-server
-TOTAL=5000000 PHASE=drain DRAIN_SECS=1800 ./target/release/wo-bench
+TOTAL=5000000 PHASE=submit ./target/release/volley-bench   # then restart volley-server
+TOTAL=5000000 PHASE=drain DRAIN_SECS=1800 ./target/release/volley-bench
 ```
 
 | Phase | Result | Orchestrator memory (RSS) |
@@ -71,7 +71,7 @@ second queue. `docker kill` (SIGKILL) the orchestrator 6 s in, restart it 2 s la
 
 In-process server with the Postgres store, SDK workers (4 x 250 slots, no-op work), every task submitted
 with `wait_ms` (end to end, durable). Reproduce:
-`DATABASE_URL=... cargo test --release -p wo-server --test blocks_bench -- --ignored --nocapture`.
+`DATABASE_URL=... cargo test --release -p volley-server --test blocks_bench -- --ignored --nocapture`.
 
 | Scenario | 1 caller: p50 / p99 | 200 callers: tasks/s, p50 / p99 |
 | --- | --- | --- |
@@ -88,8 +88,8 @@ pipelined commits planned for Slice 4.
 
 ### Crash test
 
-`DATABASE_URL=... cargo test --release -p wo-server --test blocks_crash -- --ignored --nocapture` starts the
-real `wo-server` binary, submits 2,000 tasks (block, two parallel blocks, block; three 20 ms sub-blocks
+`DATABASE_URL=... cargo test --release -p volley-server --test blocks_crash -- --ignored --nocapture` starts the
+real `volley-server` binary, submits 2,000 tasks (block, two parallel blocks, block; three 20 ms sub-blocks
 each) and sends `SIGKILL` once a third of the sub-blocks are done, then restarts it on the same database.
 Three runs: restart in about 100 ms, all 2,000 tasks succeeded within 1.9 s after restart, 24,000 of
 24,000 sub-block effects present, 29 to 37 run twice. Those are sub-blocks whose effect ran but whose

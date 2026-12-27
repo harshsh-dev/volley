@@ -1,18 +1,18 @@
 # Java SDK
 
 Java 17 or newer. Its only dependency is Jackson. It is not on Maven Central yet, so install it from a
-clone of tag `v0.4.0` with `cd sdks/java && mvn install`, then:
+clone of tag `v0.5.0` with `cd sdks/java && mvn install`, then:
 
 ```xml
 <dependency>
   <groupId>io.github.harshsh-dev</groupId>
-  <artifactId>worker-orchestrator</artifactId>
-  <version>0.4.0</version>
+  <artifactId>volley</artifactId>
+  <version>0.5.0</version>
 </dependency>
 ```
 
 ```java
-import static io.github.harshshdev.wo.Step.sequence;
+import static io.github.harshshdev.volley.Step.sequence;
 
 Client client = new Client("http://localhost:8080"); // or new Client(url, token)
 // With standbys, all addresses: new Client("http://orch-a:8080,http://orch-b:8080")
@@ -26,7 +26,7 @@ Task task = client.run("orders", Map.of("orderId", "o-123"), sequence("load", "p
 Price price = task.result("price", Price.class);
 ```
 
-A complete program is in [`Hello.java`](src/test/java/io/github/harshshdev/wo/Hello.java).
+A complete program is in [`Hello.java`](src/test/java/io/github/harshshdev/volley/Hello.java).
 [What all SDKs have in common](../README.md)
 
 ## Coming from Temporal

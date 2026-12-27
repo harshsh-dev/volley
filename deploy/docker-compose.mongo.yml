@@ -32,7 +32,7 @@ services:
     mem_limit: 768m
 
   pricing-api:
-    image: worker-orchestrator:dev
+    image: volley:dev
     command: ["mongo-demo", "api"]
     environment:
       <<: *app-env
@@ -42,7 +42,7 @@ services:
     depends_on: [otel-collector]
 
   mongo-worker:
-    image: worker-orchestrator:dev
+    image: volley:dev
     command: ["mongo-demo", "worker"]
     environment:
       <<: *app-env
@@ -55,7 +55,7 @@ services:
     restart: unless-stopped
 
   mongo-load:
-    image: worker-orchestrator:dev
+    image: volley:dev
     profiles: ["load"]
     entrypoint: ["mongo-demo", "load"]
     environment:

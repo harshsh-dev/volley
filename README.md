@@ -1,10 +1,11 @@
-# Worker Orchestrator
+# Volley
 
-[![CI](https://github.com/harshsh-dev/worker-orchestrator/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/harshsh-dev/worker-orchestrator/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/harshsh-dev/worker-orchestrator)](https://github.com/harshsh-dev/worker-orchestrator/releases)
+[![CI](https://github.com/harshsh-dev/volley/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/harshsh-dev/volley/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/harshsh-dev/volley)](https://github.com/harshsh-dev/volley/releases)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
-Queues, limits, retries and multi-step workflows for your services, in one Rust server on PostgreSQL.
+Many tasks at once, from a small, steady footprint. Queues, limits, retries and multi-step workflows for
+your services, in one Rust server on PostgreSQL. No garbage collector: the memory it holds is what it needs.
 
 Your service submits a task. The orchestrator queues it, enforces limits, hands it to a worker, retries it
 if the worker fails or dies, and reports the result. You can watch every step in Grafana.
@@ -25,8 +26,8 @@ if the worker fails or dies, and reports the result. You can watch every step in
 You need Docker with Compose.
 
 ```sh
-git clone https://github.com/harshsh-dev/worker-orchestrator.git
-cd worker-orchestrator
+git clone https://github.com/harshsh-dev/volley.git
+cd volley
 docker compose -f deploy/docker-compose.yml up --build
 ```
 
@@ -56,18 +57,18 @@ curl -X POST localhost:8080/v1/workers/poll -H 'content-type: application/json' 
 Add the SDK to `Cargo.toml`:
 
 ```toml
-wo-sdk = { git = "https://github.com/harshsh-dev/worker-orchestrator", tag = "v0.4.0" }
+volley-sdk = { git = "https://github.com/harshsh-dev/volley", tag = "v0.5.0" }
 ```
 
 This workflow has two blocks; the second one uses the result of the first. Run it with
-`cargo run -p wo-sdk --example hello`.
+`cargo run -p volley-sdk --example hello`.
 
 ```rust
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use wo_sdk::{
+use volley_sdk::{
     Client, Handler, HandlerError, Step, SubmitRequest, TaskContext, Worker, WorkerConfig,
 };
 
@@ -137,7 +138,7 @@ The [SDKs](sdks/README.md) for [Java](sdks/java), [Python](sdks/python) and [Go]
 same way. In Python, the same workflow is:
 
 ```python
-from worker_orchestrator import Client, Worker, sequence
+from volley import Client, Worker, sequence
 
 client = Client.from_env()  # ORCH_URL and API_TOKEN
 worker = Worker(client, "greetings")
@@ -201,7 +202,7 @@ its state from PostgreSQL.
 | Pause, drain | Operators pause a queue (no new leases), drain it (no new tasks), and resume it; each action is audited and counted. See [`docs/QUEUE_CONTROLS.md`](docs/QUEUE_CONTROLS.md) |
 | Retry policies | Per task and per block: first wait, multiplier, longest wait, attempts, and errors that are never retried; shown in task details with the next retry time. See [`docs/RETRY_POLICY.md`](docs/RETRY_POLICY.md) |
 | Dead letters | A task that fails for good can be listed by queue, error and time, and replayed alone or in bulk; replays are linked to their original. See [`docs/DEAD_LETTERS.md`](docs/DEAD_LETTERS.md) |
-| Batch, outbox | `POST /v1/tasks:batch` submits up to 1,000 tasks at once. `wo-relay` submits an outbox table that a service writes in its own transactions; `wo-kafka-bridge` submits Kafka messages. See [`docs/OUTBOX.md`](docs/OUTBOX.md) |
+| Batch, outbox | `POST /v1/tasks:batch` submits up to 1,000 tasks at once. `volley-relay` submits an outbox table that a service writes in its own transactions; `volley-kafka-bridge` submits Kafka messages. See [`docs/OUTBOX.md`](docs/OUTBOX.md) |
 | Sync submit | `wait_ms` on submit: the call waits for the result (up to 30 s), else returns 202 with the current state |
 | Plan, block | A task can carry a `plan`: blocks in `sequence` or `parallel` (join `all`/`any`/`at_least`, `fail_fast`/`wait_all`). Each block is its own leased execution. See [`docs/BLOCKS.md`](docs/BLOCKS.md) |
 | Sub-block | A checkpointed step inside one execution (`ctx.sub_block`). A retry resumes after the last saved one |
@@ -382,19 +383,19 @@ Next steps are in the [development plan](docs/DEVELOPMENT_PLAN.md).
 
 ```sh
 cargo test --workspace    # tests that need PostgreSQL are skipped without DATABASE_URL
-DATABASE_URL=postgres://wo:wo@localhost:5432/wo cargo test --workspace
+DATABASE_URL=postgres://volley:volley@localhost:5432/volley cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
 | Path | What |
 | --- | --- |
-| `crates/wo-core` | Scheduler and domain types, without I/O |
-| `crates/wo-store` | PostgreSQL storage and migrations |
-| `crates/wo-server` | HTTP API, metrics, the `wo-server` binary |
-| `crates/wo-sdk` | Rust client and worker |
+| `crates/volley-core` | Scheduler and domain types, without I/O |
+| `crates/volley-store` | PostgreSQL storage and migrations |
+| `crates/volley-server` | HTTP API, metrics, the `volley-server` binary |
+| `crates/volley-sdk` | Rust client and worker |
 | `sdks/` | Java, Python and Go SDKs and the test they share |
-| `crates/wo-telemetry` | Logging and OpenTelemetry setup |
-| `crates/wo-bench` | Load generator |
+| `crates/volley-telemetry` | Logging and OpenTelemetry setup |
+| `crates/volley-bench` | Load generator |
 | `crates/demo-client`, `crates/mongo-demo` | Example clients |
 | `deploy/`, `scripts/` | Compose stack; dashboard generators and tests |
 

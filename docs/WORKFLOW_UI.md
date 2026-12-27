@@ -13,7 +13,7 @@ An *activity* is a block of a workflow. A task without blocks is a workflow with
 
 ![One workflow whose worker was killed](img/workflow-detail.png)
 
-**In Jaeger**, search for service `wo-orchestrator` with the attribute `workflow.id=<id>`. The button *Find
+**In Jaeger**, search for service `volley` with the attribute `workflow.id=<id>`. The button *Find
 this workflow ID in Jaeger* does this. Jaeger's own lookup box only takes trace ids; the pages link those too.
 
 ## How it works
@@ -24,7 +24,7 @@ longer than the orchestrator keeps finished tasks (`RETENTION_SECS`), so the pag
 - Everything a handler logs with `tracing` is exported with `workflow.id`, `activity`, `attempt`, `task.id`
   and `task.queue`. Handlers need no changes. The fields come from the worker's span, so code moved to
   another task with `tokio::spawn` must carry the span (`.in_current_span()`).
-- The history lines have the target `wo::history`. They come from `crates/wo-server/src/history.rs` and from
+- The history lines have the target `volley::history`. They come from `crates/volley-server/src/history.rs` and from
   the SDK's worker. Below `warn` they are exported but not printed.
 - Payloads and results are not logged. Error messages are.
 

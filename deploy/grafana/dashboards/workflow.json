@@ -2,7 +2,7 @@
   "uid": "workflow",
   "title": "Workflow",
   "tags": [
-    "worker-orchestrator",
+    "volley",
     "workflows"
   ],
   "timezone": "browser",
@@ -29,7 +29,7 @@
     {
       "title": "Find this workflow ID in Jaeger",
       "type": "link",
-      "url": "http://localhost:16686/search?service=wo-orchestrator&lookback=2d&limit=20&tags=%7B%22workflow.id%22%3A%22${workflow}%22%7D",
+      "url": "http://localhost:16686/search?service=volley&lookback=2d&limit=20&tags=%7B%22workflow.id%22%3A%22${workflow}%22%7D",
       "targetBlank": true,
       "icon": "external link"
     }
@@ -97,7 +97,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{service_name=~\".+\"} | workflow_id=\"$workflow\" | scope_name=\"wo::history\" | event=\"workflow_finished\"",
+          "expr": "{service_name=~\".+\"} | workflow_id=\"$workflow\" | scope_name=\"volley::history\" | event=\"workflow_finished\"",
           "refId": "A",
           "queryType": "range",
           "maxLines": 1000
@@ -214,7 +214,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{service_name=~\".+\"} | workflow_id=\"$workflow\" | scope_name=\"wo::history\" | event=\"workflow_finished\"",
+          "expr": "{service_name=~\".+\"} | workflow_id=\"$workflow\" | scope_name=\"volley::history\" | event=\"workflow_finished\"",
           "refId": "A",
           "queryType": "range",
           "maxLines": 1000
@@ -283,7 +283,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{service_name=~\".+\"} | workflow_id=\"$workflow\" | scope_name=\"wo::history\" | event=\"workflow_submitted\"",
+          "expr": "{service_name=~\".+\"} | workflow_id=\"$workflow\" | scope_name=\"volley::history\" | event=\"workflow_submitted\"",
           "refId": "A",
           "queryType": "range",
           "maxLines": 1000
@@ -396,7 +396,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{service_name=~\".+\"} | workflow_id=\"$workflow\" | scope_name=\"wo::history\" | status!=\"\"",
+          "expr": "{service_name=~\".+\"} | workflow_id=\"$workflow\" | scope_name=\"volley::history\" | status!=\"\"",
           "refId": "A",
           "queryType": "range",
           "maxLines": 1000
@@ -542,7 +542,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{service_name=~\".+\"} | workflow_id=\"$workflow\" | scope_name=\"wo::history\" | status!=\"\" | line_format `{{ regexReplaceAll \" (run|workflow|trace)=[0-9a-f-]+$\" __line__ \"\" }}`",
+          "expr": "{service_name=~\".+\"} | workflow_id=\"$workflow\" | scope_name=\"volley::history\" | status!=\"\" | line_format `{{ regexReplaceAll \" (run|workflow|trace)=[0-9a-f-]+$\" __line__ \"\" }}`",
           "refId": "A",
           "queryType": "range",
           "maxLines": 1000

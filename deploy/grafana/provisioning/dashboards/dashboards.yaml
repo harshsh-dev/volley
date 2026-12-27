@@ -1,7 +1,7 @@
 apiVersion: 1
 providers:
-  - name: worker-orchestrator
-    folder: Worker Orchestrator
+  - name: volley
+    folder: Volley
     type: file
     disableDeletion: false
     options:

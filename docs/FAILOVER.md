@@ -17,14 +17,14 @@ flowchart LR
 Start the same binary with the same `DATABASE_URL` again, on another host or port. Nothing else is needed:
 
 ```bash
-DATABASE_URL=postgres://... BIND_ADDR=0.0.0.0:8080 NODE_ID=orch-a wo-server   # leads
-DATABASE_URL=postgres://... BIND_ADDR=0.0.0.0:8080 NODE_ID=orch-b wo-server   # waits
+DATABASE_URL=postgres://... BIND_ADDR=0.0.0.0:8080 NODE_ID=orch-a volley-server   # leads
+DATABASE_URL=postgres://... BIND_ADDR=0.0.0.0:8080 NODE_ID=orch-b volley-server   # waits
 ```
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `LEADER_LEASE_MS` | 5000 (at least 500) | How long leadership lasts without renewal. The leader renews every third of it. A hung leader is replaced after about this long |
-| `NODE_ID` | host name and process id | Name of this orchestrator in logs and in the `wo_owner` table |
+| `NODE_ID` | host name and process id | Name of this orchestrator in logs and in the `volley_owner` table |
 | `EXIT_WHEN_REPLACED` | `true` | A leader that finds it was replaced, or whose background task failed, exits with code 3, so that its supervisor restarts it as a standby. With `false` it stays up, serving nothing, and answers `503` |
 
 A standby answers:
@@ -36,7 +36,7 @@ A standby answers:
 | `/v1/...` | the API | `503 {"error":{"code":"not_leader"}}`, safe to send again elsewhere |
 
 Use `/readyz` for a load balancer or a Kubernetes readiness probe, and `/healthz` for liveness. The gauge
-`wo_leader` is 1 on the leader.
+`volley_leader` is 1 on the leader.
 
 A leader stops leading if one of its background tasks (the store writer, the pager, key lookup or a
 purge) panics: carrying on without it would accept work it cannot persist. `/healthz` and `/readyz`
@@ -61,7 +61,7 @@ knows those leases.
 
 ## How it works
 
-- **Election.** Leadership is the row in `wo_owner`: an `epoch`, the `holder` and `leader_until`. A standby
+- **Election.** Leadership is the row in `volley_owner`: an `epoch`, the `holder` and `leader_until`. A standby
   takes over when the lease has run out, by raising the epoch with a compare-and-set, so that of several
   standbys exactly one wins.
 - **Fast detection of a dead leader.** The leader also holds a PostgreSQL advisory lock on a connection of its
@@ -93,7 +93,7 @@ knows those leases.
 | Process hangs, or loses PostgreSQL or the network | lease to lease + 1/3 lease: 5 to about 7 s |
 | Host disappears without closing its connections | about 11 s (TCP keepalive), or the lease, whichever ends first: 5 to 7 s |
 
-Measured with `LEADER_LEASE_MS=2000` in `crates/wo-server/tests/failover.rs`, which runs two real
+Measured with `LEADER_LEASE_MS=2000` in `crates/volley-server/tests/failover.rs`, which runs two real
 orchestrators under load: killed leader, standby ready after 0.11 to 0.14 s and the first submit acknowledged
 after 0.12 to 0.2 s; hung leader (`SIGSTOP`), standby ready after 1.7 to 2.7 s, and the hung leader exited with
 code 3 as soon as it ran again; no acknowledged task lost. A shorter lease fails over faster from hangs, but a

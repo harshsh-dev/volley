@@ -1,9 +1,9 @@
 # Local stack: orchestrator + PostgreSQL + demo client + OpenTelemetry Collector + Jaeger + Prometheus + Grafana.
 #   docker compose -f deploy/docker-compose.yml up --build
-# Grafana http://localhost:3000 (dashboard "Worker Orchestrator"), Jaeger http://localhost:16686,
+# Grafana http://localhost:3000 (dashboard "Volley"), Jaeger http://localhost:16686,
 # Prometheus http://localhost:9090, orchestrator API http://localhost:8080 (its standby: 8081)
 # Ports are open to this machine only: Grafana has no login and the passwords are defaults.
-name: worker-orchestrator
+name: volley
 
 x-otel-env: &otel-env
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
@@ -12,18 +12,18 @@ x-otel-env: &otel-env
 
 services:
   orchestrator:
-    image: worker-orchestrator:dev
+    image: volley:dev
     build:
       context: ..
       dockerfile: Dockerfile
-    command: ["wo-server"]
+    command: ["volley-server"]
     environment:
       <<: *otel-env
-      OTEL_SERVICE_NAME: wo-orchestrator
+      OTEL_SERVICE_NAME: volley
       BIND_ADDR: 0.0.0.0:8080
       RETENTION_SECS: "120"
       # Remove to run in memory only (nothing survives a restart), and remove the standby.
-      DATABASE_URL: postgres://wo:wo@postgres:5432/wo
+      DATABASE_URL: postgres://volley:volley@postgres:5432/volley
       NODE_ID: orchestrator
     ports:
       - "127.0.0.1:8080:8080"
@@ -34,14 +34,14 @@ services:
 
   # Waits, and takes over when the orchestrator above stops: docs/FAILOVER.md.
   orchestrator-standby:
-    image: worker-orchestrator:dev
-    command: ["wo-server"]
+    image: volley:dev
+    command: ["volley-server"]
     environment:
       <<: *otel-env
-      OTEL_SERVICE_NAME: wo-orchestrator
+      OTEL_SERVICE_NAME: volley
       BIND_ADDR: 0.0.0.0:8080
       RETENTION_SECS: "120"
-      DATABASE_URL: postgres://wo:wo@postgres:5432/wo
+      DATABASE_URL: postgres://volley:volley@postgres:5432/volley
       NODE_ID: orchestrator-standby
     ports:
       - "127.0.0.1:8081:8080"
@@ -50,7 +50,7 @@ services:
     restart: unless-stopped
 
   demo-client:
-    image: worker-orchestrator:dev
+    image: volley:dev
     command: ["demo-client"]
     environment:
       <<: *otel-env
@@ -78,9 +78,9 @@ services:
   postgres:
     image: postgres:17
     environment:
-      POSTGRES_USER: wo
-      POSTGRES_PASSWORD: wo
-      POSTGRES_DB: wo
+      POSTGRES_USER: volley
+      POSTGRES_PASSWORD: volley
+      POSTGRES_DB: volley
     command: ["postgres", "-c", "max_wal_size=2GB"]
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -133,7 +133,7 @@ services:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
-      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/worker-orchestrator.json
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/volley.json
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro

@@ -3,15 +3,15 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "worker-orchestrator"
-version = "0.4.0"
-description = "Client and worker for the worker orchestrator"
+name = "volley"
+version = "0.5.0"
+description = "Client and worker for Volley, a task orchestrator"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT OR Apache-2.0"
 
 [tool.setuptools]
-packages = ["worker_orchestrator"]
+packages = ["volley"]
 
 [tool.setuptools.package-data]
-worker_orchestrator = ["py.typed"]
+volley = ["py.typed"]

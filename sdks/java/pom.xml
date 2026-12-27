@@ -2,11 +2,11 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
   <groupId>io.github.harshsh-dev</groupId>
-  <artifactId>worker-orchestrator</artifactId>
-  <version>0.4.0</version>
-  <name>Worker orchestrator SDK</name>
-  <description>Client and worker for the worker orchestrator</description>
-  <url>https://github.com/harshsh-dev/worker-orchestrator</url>
+  <artifactId>volley</artifactId>
+  <version>0.5.0</version>
+  <name>Volley SDK</name>
+  <description>Client and worker for Volley, a task orchestrator</description>
+  <url>https://github.com/harshsh-dev/volley</url>
   <licenses>
     <license>
       <name>MIT</name>

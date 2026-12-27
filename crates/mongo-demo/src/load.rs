@@ -9,7 +9,7 @@ use mongodb::IndexModel;
 use mongodb::bson::{Document, doc};
 use serde_json::json;
 use tracing::Instrument;
-use wo_sdk::{BlockSpec, Client, QueueConfig, Step, SubmitRequest};
+use volley_sdk::{BlockSpec, Client, QueueConfig, Step, SubmitRequest};
 
 use crate::{API_QUEUE, AnyError, READ_QUEUE, WRITE_QUEUE, env, now_ms, price_of};
 
@@ -21,7 +21,7 @@ fn block(name: &str, queue: &str) -> Step {
     })
 }
 
-async fn submit(client: Client, id: String) -> Result<(), wo_sdk::ClientError> {
+async fn submit(client: Client, id: String) -> Result<(), volley_sdk::ClientError> {
     let request = SubmitRequest {
         queue: READ_QUEUE.into(),
         payload: json!({ "order_id": id, "submitted_at": now_ms() }),

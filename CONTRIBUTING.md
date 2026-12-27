@@ -50,14 +50,14 @@ Every change comes with tests that would fail without it. Before you push, run:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 # Postgres tests need a database; without DATABASE_URL they are skipped.
-docker run -d --name wo-pg -e POSTGRES_PASSWORD=wo -p 5432:5432 postgres:17
-DATABASE_URL=postgres://postgres:wo@127.0.0.1:5432/postgres cargo test --workspace --locked
+docker run -d --name volley-pg -e POSTGRES_PASSWORD=volley -p 5432:5432 postgres:17
+DATABASE_URL=postgres://postgres:volley@127.0.0.1:5432/postgres cargo test --workspace --locked
 ```
 
 Write the test first and see it fail for the reason you expect, then make it pass. Wait for a
 condition (a channel, a status), not a fixed sleep: fixed sleeps make tests slow and flaky.
 Code that takes client input (plans, policies) also has property tests in
-`crates/wo-core/src/property_tests.rs`; run more cases with `PROPTEST_CASES=5000`.
+`crates/volley-core/src/property_tests.rs`; run more cases with `PROPTEST_CASES=5000`.
 For a change to critical logic, `cargo mutants --in-diff <diff>` shows changes the tests miss.
 
 Production code must not panic: clippy denies `unwrap`, `expect`, `panic!`, `unreachable!`, `todo!`,

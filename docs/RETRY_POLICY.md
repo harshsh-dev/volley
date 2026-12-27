@@ -50,7 +50,7 @@ The match is on the start of the error text a worker reports, so name what comes
 | Go | `err.Error()` | the start of that message |
 | Rust | the handler error's message | the start of that message |
 
-Errors that are already final (Python `FatalError`, Java `FatalException`, Go `wo.Fatal`, a
+Errors that are already final (Python `FatalError`, Java `FatalException`, Go `volley.Fatal`, a
 non-retryable Rust error) are never retried, whatever the policy. Expired leases and timeouts
 are retried while attempts are left; `non_retryable_errors` only applies to errors that
 workers report.
@@ -74,22 +74,22 @@ A multi-block task shows the defaults its blocks inherit; each block execution
 
 ## Durability
 
-A task's own settings are stored with it (`wo_tasks.retry`); a multi-block task keeps its
+A task's own settings are stored with it (`volley_tasks.retry`); a multi-block task keeps its
 default and its blocks' settings in its plan. After a restart or a failover, waits, attempts
 and non-retryable errors are the same as before. A replayed dead letter keeps its policy.
 
 ## SDKs
 
 ```python
-from worker_orchestrator import block, retry_policy
+from volley import block, retry_policy
 client.submit("payments", plan=block("charge", retry=retry_policy(initial_ms=2000, max_attempts=10)),
               retry=retry_policy(non_retryable_errors=["ValidationError"]))
 ```
 
 ```go
-client.Submit(ctx, wo.Request{Queue: "payments",
-	Plan:  wo.Block("charge", wo.Retry(wo.RetryPolicy{InitialMs: 2000, MaxAttempts: 10})),
-	Retry: &wo.RetryPolicy{NonRetryableErrors: []string{"invalid amount"}}})
+client.Submit(ctx, volley.Request{Queue: "payments",
+	Plan:  volley.Block("charge", volley.Retry(volley.RetryPolicy{InitialMs: 2000, MaxAttempts: 10})),
+	Retry: &volley.RetryPolicy{NonRetryableErrors: []string{"invalid amount"}}})
 ```
 
 ```java
@@ -98,4 +98,4 @@ client.submit("payments", null,
         new TaskOptions().retry(new RetryPolicy().nonRetryableErrors(ValidationException.class.getName())));
 ```
 
-In Rust, set `retry` on `SubmitRequest` or `BlockSpec` with a `wo_sdk::RetryPolicy`.
+In Rust, set `retry` on `SubmitRequest` or `BlockSpec` with a `volley_sdk::RetryPolicy`.

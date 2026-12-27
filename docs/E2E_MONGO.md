@@ -66,8 +66,6 @@ Prometheus while blocks ran.
 
 ![Three runs with 1, 3 and 5 workers](img/e2e-mongo-workers.png)
 
-![100,000 workflows](img/e2e-mongo-100k.png)
-
 One workflow in Jaeger; nearly all of its 1.5 minutes is waiting for the API queue:
 
 ![Trace](img/e2e-mongo-trace.png)

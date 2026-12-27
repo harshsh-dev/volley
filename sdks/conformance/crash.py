@@ -21,7 +21,7 @@ import uuid
 from collections import Counter
 from urllib.parse import urlsplit
 
-from worker_orchestrator import Client, sequence
+from volley import Client, sequence
 
 CONCURRENCY = 32  # of the workers
 PLAN = sequence("load", "double", "save")
