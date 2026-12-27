@@ -81,12 +81,12 @@ search on central.sonatype.com can lag behind by a while longer.
 The image job runs in its own environment, `docker`, because it can also be started by hand (Actions,
 Docker image, Run workflow, with a tag such as `v0.6.0`) to publish a release that came out before it.
 
-1. Sign in at hub.docker.com and create the organization `lightkeel`, then the public repository
-   `lightkeel/lightkeel`.
-2. Under your account settings, Personal access tokens, create one with Read & Write access, limited to
-   that repository if your plan allows it.
+1. Sign up at hub.docker.com for a free personal account with the username `lightkeel`. Users and
+   organizations share one namespace, so it publishes as `lightkeel/lightkeel` without the paid plan
+   that an organization needs. Create the public repository `lightkeel` in it.
+2. Under the account's settings, Personal access tokens, create one with Read & Write access.
 3. Create the environment `docker`, limited to the branch `main` and tags matching `v*`. Add the secrets
-   `DOCKERHUB_USERNAME` (your Docker Hub user) and `DOCKERHUB_TOKEN` (the token).
+   `DOCKERHUB_USERNAME` (`lightkeel`) and `DOCKERHUB_TOKEN` (the token).
 
 To publish under another name, set the environment variable `DOCKERHUB_IMAGE`, such as `you/lightkeel`.
 `make image` builds the same image locally.
