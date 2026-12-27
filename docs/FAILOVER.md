@@ -106,10 +106,10 @@ retried, as after any worker failure.
 ## Run it locally
 
 ```bash
-docker compose -f deploy/docker-compose.yml up --build
-docker compose -f deploy/docker-compose.yml kill orchestrator    # the standby takes over
+docker compose -f docker/compose.yml up --build
+docker compose -f docker/compose.yml kill orchestrator    # the standby takes over
 curl localhost:8081/readyz                                       # leader
-docker compose -f deploy/docker-compose.yml start orchestrator   # back, as a standby
+docker compose -f docker/compose.yml start orchestrator   # back, as a standby
 ```
 
 The demo client knows both addresses and keeps going.

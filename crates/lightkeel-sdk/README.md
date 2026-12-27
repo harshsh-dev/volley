@@ -7,7 +7,7 @@ and multi-step workflows, in one Rust server on PostgreSQL.
 cargo add lightkeel-sdk
 ```
 
-It needs a Tokio runtime and a Lightkeel server; `docker compose -f deploy/docker-compose.yml up` in the
+It needs a Tokio runtime and a Lightkeel server; `docker compose -f docker/compose.yml up` in the
 repository starts one.
 
 ## A worker

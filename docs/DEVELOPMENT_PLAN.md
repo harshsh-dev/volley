@@ -17,7 +17,7 @@ Goal: one process end to end, observable, with the core scheduling semantics cor
 | `lightkeel-server` | axum HTTP/JSON API v1, long-poll dispatch with credits, synchronous submit (`wait_ms`), Prometheus `/metrics`, OTLP traces with W3C context continued from callers. |
 | `lightkeel-sdk` | Rust `Client` (submit, submit_and_wait, get, cancel, configure_queue) and `Worker` (credits-based pull, heartbeats, cancellation, trace propagation). |
 | `demo-client` | External-service simulation: wave-shaped load, keyed tasks, failures, sync calls. |
-| `deploy/` | Docker Compose: orchestrator, demo client, OTel Collector (+ span metrics), Jaeger, Prometheus, Grafana with a provisioned dashboard. |
+| `docker/` | Docker Compose: orchestrator, demo client, OTel Collector (+ span metrics), Jaeger, Prometheus, Grafana with a provisioned dashboard. |
 
 Acceptance (met): running never exceeds the limit and the rest queue; tasks of one key run serially in order;
 a trace spans client, orchestrator and worker; dashboard populated from Prometheus.

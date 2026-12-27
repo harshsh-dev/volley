@@ -20,11 +20,17 @@ and a task it has accepted survives crashes.
 
 ```sh
 git clone https://github.com/lightkeel/lightkeel.git && cd lightkeel
-docker compose -f deploy/docker-compose.yml up --build
+docker compose -f docker/compose.yml up --build      # or: make up
 ```
 
 This starts the server, PostgreSQL, a demo load and the dashboards: Grafana at http://localhost:3000, the API at
-http://localhost:8080.
+http://localhost:8080. `make` lists the other tasks.
+
+The server alone, on your own PostgreSQL:
+
+```sh
+docker run -p 8080:8080 -e DATABASE_URL=postgres://user:pass@host:5432/db lightkeel/lightkeel
+```
 
 ## Install an SDK
 

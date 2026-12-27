@@ -1,17 +1,15 @@
 [package]
-name = "demo-client"
+name = "lightkeel-bench"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
+description = "Load generator that measures submit throughput/latency and end-to-end task throughput."
 
 [dependencies]
-rand = "0.10.5"
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["full"] }
-tracing = "0.1.44"
-lightkeel-sdk = { version = "0.6.0", path = "../lightkeel-sdk" }
-lightkeel-telemetry = { version = "0.6.0", path = "../lightkeel-telemetry" }
+lightkeel-sdk = { version = "0.6.0", path = "../../crates/lightkeel-sdk" }
 
 [lints]
 workspace = true

@@ -1,5 +1,5 @@
 # Each system with its own PostgreSQL 17 and the same limits. Run one profile at a time:
-#   docker compose -p lightkeel-compare --profile lightkeel up -d        (or temporal, hatchet)
+#   docker compose -f docker/compose.compare.yml -p lightkeel-compare --profile lightkeel up -d   (or temporal, hatchet)
 # See README.md.
 name: lightkeel-compare
 
@@ -54,7 +54,7 @@ services:
       GOMEMLIMIT: 1800MiB
       DYNAMIC_CONFIG_FILE_PATH: /etc/temporal/config/dynamicconfig/bench.yaml
     volumes:
-      - ./temporal-dynamicconfig.yaml:/etc/temporal/config/dynamicconfig/bench.yaml:ro
+      - ../bench/compare/temporal-dynamicconfig.yaml:/etc/temporal/config/dynamicconfig/bench.yaml:ro
     ports: ["127.0.0.1:7233:7233"]
     depends_on:
       temporal-db: { condition: service_healthy }

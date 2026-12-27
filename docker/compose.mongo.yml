@@ -1,4 +1,4 @@
-# End-to-end test with MongoDB on restricted resources, on top of docker-compose.yml:
+# End-to-end test with MongoDB on restricted resources, on top of compose.yml:
 #   scripts/e2e_mongo.sh up            start everything
 #   scripts/e2e_mongo.sh load 10000    run 10,000 workflows and check the result
 # See docs/E2E_MONGO.md.

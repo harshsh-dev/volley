@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates deploy/grafana/dashboards/lightkeel.json. Edit here, then re-run."""
+"""Generates docker/grafana/dashboards/lightkeel.json. Edit here, then re-run."""
 import json, pathlib
 
 DS = {"type": "prometheus", "uid": "prometheus"}
@@ -173,6 +173,6 @@ dash = {
         "current": {"selected": True, "text": "All", "value": "$__all"}, "refresh": 2}]},
     "panels": panels,
 }
-out = pathlib.Path(__file__).resolve().parent.parent / "deploy/grafana/dashboards/lightkeel.json"
+out = pathlib.Path(__file__).resolve().parent.parent / "docker/grafana/dashboards/lightkeel.json"
 out.write_text(json.dumps(dash, indent=2) + "\n")
 print(f"wrote {out} with {len(panels)} panels")

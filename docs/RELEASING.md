@@ -1,7 +1,8 @@
 # Releasing
 
-A version tag publishes the SDKs: [`release.yml`](../.github/workflows/release.yml) uploads them to the
-registries. The GitHub release, with its notes, is written by hand.
+A version tag publishes the SDKs and the server image: [`release.yml`](../.github/workflows/release.yml) uploads
+the SDKs to their registries, and [`docker.yml`](../.github/workflows/docker.yml) pushes the image to Docker Hub.
+The GitHub release, with its notes, is written by hand.
 
 | SDK | Registry | Package |
 | --- | --- | --- |
@@ -9,6 +10,7 @@ registries. The GitHub release, with its notes, is written by hand.
 | Python | PyPI | `lightkeel-sdk` (imported as `lightkeel`) |
 | Java | Maven Central | `io.github.lightkeel:lightkeel-sdk` |
 | Go | none: Go fetches the tag | `github.com/lightkeel/lightkeel/sdks/go` |
+| Server | Docker Hub | `lightkeel/lightkeel`, tagged `0.6.0`, `0.6` and `latest`, for amd64 and arm64 |
 
 ## A release
 
@@ -22,7 +24,8 @@ registries. The GitHub release, with its notes, is written by hand.
    git push origin v0.6.0 sdks/go/v0.6.0
    ```
 
-3. Watch the Release workflow; it checks that the tag matches the versions before it uploads anything.
+3. Watch the Release and Docker image workflows; Release checks that the tag matches the versions before it
+   uploads anything.
 4. Publish the GitHub release with its notes.
 
 A registry never takes the same version twice. If one upload fails, fix the cause, then re-run only the
@@ -72,6 +75,21 @@ Trusted publishing works for the first upload too:
 
 Releases are published as soon as Central has validated them; that takes a few minutes, and the
 search on central.sonatype.com can lag behind by a while longer.
+
+### Docker Hub
+
+The image job runs in its own environment, `docker`, because it can also be started by hand (Actions,
+Docker image, Run workflow, with a tag such as `v0.6.0`) to publish a release that came out before it.
+
+1. Sign in at hub.docker.com and create the organization `lightkeel`, then the public repository
+   `lightkeel/lightkeel`.
+2. Under your account settings, Personal access tokens, create one with Read & Write access, limited to
+   that repository if your plan allows it.
+3. Create the environment `docker`, limited to the branch `main` and tags matching `v*`. Add the secrets
+   `DOCKERHUB_USERNAME` (your Docker Hub user) and `DOCKERHUB_TOKEN` (the token).
+
+To publish under another name, set the environment variable `DOCKERHUB_IMAGE`, such as `you/lightkeel`.
+`make image` builds the same image locally.
 
 ## Trying the packages without publishing
 

@@ -6,7 +6,7 @@
 //! 3. `save-order` (queue `mongo-write`): write the price back to the same order.
 //!
 //! Run as `mongo-demo api`, `mongo-demo worker` or `mongo-demo load <count>`. See
-//! `deploy/docker-compose.mongo.yml` and `docs/E2E_MONGO.md`.
+//! `docker/compose.mongo.yml` and `docs/E2E_MONGO.md`.
 
 mod api;
 mod load;

@@ -1,5 +1,5 @@
 # Local stack: orchestrator + PostgreSQL + demo client + OpenTelemetry Collector + Jaeger + Prometheus + Grafana.
-#   docker compose -f deploy/docker-compose.yml up --build
+#   docker compose -f docker/compose.yml up --build      (or: make up)
 # Grafana http://localhost:3000 (dashboard "Lightkeel"), Jaeger http://localhost:16686,
 # Prometheus http://localhost:9090, orchestrator API http://localhost:8080 (its standby: 8081)
 # Ports are open to this machine only: Grafana has no login and the passwords are defaults.
@@ -15,7 +15,8 @@ services:
     image: lightkeel:dev
     build:
       context: ..
-      dockerfile: Dockerfile
+      dockerfile: docker/Dockerfile
+      target: demo
     command: ["lightkeel-server"]
     environment:
       <<: *otel-env

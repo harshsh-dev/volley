@@ -82,7 +82,7 @@ minutes and have dozens of samples.
 ## Repeat it
 
 ```sh
-docker build -t lightkeel:dev .     # from the repository root
+docker build -f docker/Dockerfile --target demo -t lightkeel:dev .     # from the repository root
 bench/compare/run.sh lightkeel
 bench/compare/run.sh temporal
 bench/compare/run.sh hatchet

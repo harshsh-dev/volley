@@ -1,6 +1,6 @@
 # End-to-end test with MongoDB
 
-`crates/mongo-demo` is a client whose workflow has three blocks, each on its own queue:
+`examples/mongo-demo` is a client whose workflow has three blocks, each on its own queue:
 
 | Block | Queue (limit) | Work |
 | --- | --- | --- |

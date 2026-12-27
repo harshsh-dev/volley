@@ -14,8 +14,8 @@
 - One run each. The runs went one after another on the same database, except the last, which started on a fresh one.
 
 ```sh
-docker build -t lightkeel:dev .
-docker compose -f bench/compare/docker-compose.yml -p lightkeel-compare --profile lightkeel up -d
+docker build -f docker/Dockerfile --target demo -t lightkeel:dev .
+docker compose -f docker/compose.compare.yml -p lightkeel-compare --profile lightkeel up -d
 export ORCH_URL=http://127.0.0.1:18080
 QUEUE=single    TOTAL=100000 CONCURRENCY=64 BATCH=1    PHASE=submit ./target/release/lightkeel-bench
 QUEUE=batch1000 TOTAL=100000 CONCURRENCY=4  BATCH=1000 PHASE=submit ./target/release/lightkeel-bench
@@ -57,7 +57,7 @@ QUEUE=mixed SECS=150 CONCURRENCY=4 BATCH=1000 PHASE=submit MAX_RUNNING=2000 ./ta
 
 Numbers are from a small shared machine: **4 vCPU, 16 GB**, with the orchestrator, PostgreSQL 17 (Docker,
 default settings except `max_wal_size=2GB`) and the load tool all on the same host. Treat them as a floor,
-not a ceiling. Reproduce with `lightkeel-bench` (see `crates/lightkeel-bench/src/main.rs` for options).
+not a ceiling. Reproduce with `lightkeel-bench` (see `bench/lightkeel-bench/src/main.rs` for options).
 
 ```sh
 cargo build --release -p lightkeel-server -p lightkeel-bench

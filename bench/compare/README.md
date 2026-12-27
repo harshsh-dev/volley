@@ -4,13 +4,13 @@ The same workloads against three systems, on one machine, one system at a time. 
 they mean: [docs/COMPARISON.md](../../docs/COMPARISON.md).
 
 ```sh
-docker build -t lightkeel:dev .     # from the repository root
+docker build -f docker/Dockerfile --target demo -t lightkeel:dev .     # from the repository root
 bench/compare/run.sh lightkeel
 bench/compare/run.sh temporal
 bench/compare/run.sh hatchet                  # results in bench/compare/results/<system>.json
 ```
 
-`run.sh` starts a fresh stack for the system (`docker-compose.yml`, one profile each), waits until it
+`run.sh` starts a fresh stack for the system (`docker/compose.compare.yml`, one profile each), waits until it
 is ready, runs the driver (`go run .`) and removes the stack with its data. Driver flags set the sizes:
 `-n` (units submitted then drained, 100,000), `-clients` (64), `-slots` (1,000), `-wf-total` (10,000),
 `-wf-callers` (200), `-fanout` (10,000), `-crash-n` (20,000), `-workloads` (all).
