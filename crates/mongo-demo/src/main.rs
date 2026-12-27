@@ -47,15 +47,15 @@ pub async fn orders() -> Result<Collection<Document>, AnyError> {
     Ok(client.database("shop").collection("orders"))
 }
 
-pub fn orchestrator() -> Result<volley_sdk::Client, volley_sdk::ClientError> {
-    volley_sdk::Client::from_env(env("ORCH_URL", "http://localhost:8080".to_owned()))
+pub fn orchestrator() -> Result<lightkeel_sdk::Client, lightkeel_sdk::ClientError> {
+    lightkeel_sdk::Client::from_env(env("ORCH_URL", "http://localhost:8080".to_owned()))
 }
 
 #[tokio::main]
 async fn main() -> Result<(), AnyError> {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
-    let _telemetry = volley_telemetry::init(&format!("mongo-demo-{mode}"));
+    let _telemetry = lightkeel_telemetry::init(&format!("mongo-demo-{mode}"));
     match mode.as_str() {
         "api" => api::run().await,
         "worker" => worker::run().await,

@@ -90,7 +90,7 @@ func newHatchet(ctx context.Context) (System, error) {
 }
 
 func (s *hatchetSystem) Containers() (string, string) {
-	return "volley-compare-hatchet-1", "volley-compare-hatchet-db-1"
+	return "lightkeel-compare-hatchet-1", "lightkeel-compare-hatchet-db-1"
 }
 
 func (s *hatchetSystem) StartWorkers(ctx context.Context, slots int) error {

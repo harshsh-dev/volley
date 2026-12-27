@@ -3,13 +3,13 @@
 Python 3.9 or newer, no dependencies.
 
 ```sh
-pip install volley-sdk
+pip install lightkeel-sdk
 ```
 
-The package is `volley-sdk`; the module you import is `volley`.
+The package is `lightkeel-sdk`; the module you import is `lightkeel`.
 
 ```python
-from volley import Client, Worker, sequence
+from lightkeel import Client, Worker, sequence
 
 client = Client("http://localhost:8080")  # token="..." if the server has one
 # With standbys, all addresses: Client("http://orch-a:8080,http://orch-b:8080")
@@ -31,4 +31,4 @@ with worker:  # a service calls worker.run(), which works until SIGTERM
 Handlers run in threads (`concurrency`, 50 by default) and may be `async`; each one then has its own
 event loop. For work that keeps the CPU busy, start several worker processes instead.
 
-[What all SDKs have in common](https://github.com/harshsh-dev/volley/blob/main/sdks/README.md)
+[What all SDKs have in common](https://github.com/lightkeel/lightkeel/blob/main/sdks/README.md)

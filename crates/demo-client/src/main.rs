@@ -14,13 +14,13 @@ use std::f64::consts::TAU;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rand::RngExt;
-use serde_json::{Value, json};
-use tracing::Instrument;
-use volley_sdk::{
+use lightkeel_sdk::{
     BlockSpec, Client, Handler, HandlerError, QueueConfig, Step, SubmitRequest, TaskContext,
     Worker, WorkerConfig,
 };
+use rand::RngExt;
+use serde_json::{Value, json};
+use tracing::Instrument;
 
 #[derive(Debug, Clone)]
 struct Config {
@@ -226,7 +226,7 @@ async fn produce(client: Client, cfg: Config) {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _telemetry = volley_telemetry::init("demo-client");
+    let _telemetry = lightkeel_telemetry::init("demo-client");
     let cfg = Config::from_env();
     tracing::info!(?cfg, "demo client starting");
     let client = Client::from_env(&cfg.url)?;

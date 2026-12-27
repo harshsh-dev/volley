@@ -1,11 +1,11 @@
-module github.com/harshsh-dev/volley/bench/compare
+module github.com/lightkeel/lightkeel/bench/compare
 
 go 1.26.10
 
-replace github.com/harshsh-dev/volley/sdks/go => ../../sdks/go
+replace github.com/lightkeel/lightkeel/sdks/go => ../../sdks/go
 
 require (
-	github.com/harshsh-dev/volley/sdks/go v0.0.0-00010101000000-000000000000
+	github.com/lightkeel/lightkeel/sdks/go v0.0.0-00010101000000-000000000000
 	github.com/hatchet-dev/hatchet v0.126.7
 	go.temporal.io/api v1.64.4
 	go.temporal.io/sdk v1.53.0

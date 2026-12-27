@@ -20,8 +20,8 @@ queue so bursts wait in the orchestrator instead of failing downstream.
 
 ## How I tested it
 
-cargo test -p volley-core rate_limit -> 6 passed; new tests cover bursts and refills.
-Ran volley-bench with RATE=50 and saw 50 starts per second.
+cargo test -p lightkeel-core rate_limit -> 6 passed; new tests cover bursts and refills.
+Ran lightkeel-bench with RATE=50 and saw 50 starts per second.
 
 ## AI assistance
 
@@ -54,8 +54,8 @@ class Problems(unittest.TestCase):
 
     def test_answers_that_say_nothing_fail(self):
         body = GOOD.replace(
-            "cargo test -p volley-core rate_limit -> 6 passed; new tests cover bursts and refills.\n"
-            "Ran volley-bench with RATE=50 and saw 50 starts per second.",
+            "cargo test -p lightkeel-core rate_limit -> 6 passed; new tests cover bursts and refills.\n"
+            "Ran lightkeel-bench with RATE=50 and saw 50 starts per second.",
             "tested",
         )
         self.assertEqual(len(check.problems(body)), 1)

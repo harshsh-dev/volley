@@ -4,7 +4,7 @@ Java 17 or newer. Its only dependency is Jackson. It is on Maven Central; with G
 
 ```kotlin
 dependencies {
-    implementation("io.github.harshsh-dev:volley-sdk:0.5.1")
+    implementation("io.github.lightkeel:lightkeel-sdk:0.6.0")
 }
 ```
 
@@ -12,14 +12,14 @@ With Maven:
 
 ```xml
 <dependency>
-  <groupId>io.github.harshsh-dev</groupId>
-  <artifactId>volley-sdk</artifactId>
-  <version>0.5.1</version>
+  <groupId>io.github.lightkeel</groupId>
+  <artifactId>lightkeel-sdk</artifactId>
+  <version>0.6.0</version>
 </dependency>
 ```
 
 ```java
-import static io.github.harshshdev.volley.Step.sequence;
+import static io.github.lightkeel.Step.sequence;
 
 Client client = new Client("http://localhost:8080"); // or new Client(url, token)
 // With standbys, all addresses: new Client("http://orch-a:8080,http://orch-b:8080")
@@ -33,7 +33,7 @@ Task task = client.run("orders", Map.of("orderId", "o-123"), sequence("load", "p
 Price price = task.result("price", Price.class);
 ```
 
-A complete program is in [`Hello.java`](src/test/java/io/github/harshshdev/volley/Hello.java).
+A complete program is in [`Hello.java`](src/test/java/io/github/lightkeel/Hello.java).
 [What all SDKs have in common](../README.md)
 
 ## Building it
