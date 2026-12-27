@@ -287,6 +287,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "chrono"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -360,6 +369,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 
 [[package]]
+name = "croner"
+version = "5.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2a43a7a5e466026996d96573b8cdec6a2f634375d36c05353a78489409dd3d0f"
+dependencies = [
+ "chrono",
+ "jiff",
+ "serde",
+]
+
+[[package]]
 name = "crossbeam-queue"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -426,7 +446,7 @@ dependencies = [
 
 [[package]]
 name = "demo-client"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "lightkeel-sdk",
  "lightkeel-telemetry",
@@ -1113,6 +1133,59 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jiff"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "jiff-tzdb",
+ "jiff-tzdb-platform",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+ "windows-link",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1189,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "lightkeel-bench"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "lightkeel-sdk",
  "serde_json",
@@ -1198,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "lightkeel-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "proptest",
  "serde",
@@ -1209,7 +1282,7 @@ dependencies = [
 
 [[package]]
 name = "lightkeel-outbox"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "lightkeel-core",
@@ -1228,7 +1301,7 @@ dependencies = [
 
 [[package]]
 name = "lightkeel-sdk"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "lightkeel-core",
  "opentelemetry",
@@ -1244,9 +1317,11 @@ dependencies = [
 
 [[package]]
 name = "lightkeel-server"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
+ "croner",
+ "jiff",
  "lightkeel-core",
  "lightkeel-sdk",
  "lightkeel-store",
@@ -1268,7 +1343,7 @@ dependencies = [
 
 [[package]]
 name = "lightkeel-store"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "lightkeel-core",
  "serde_json",
@@ -1281,7 +1356,7 @@ dependencies = [
 
 [[package]]
 name = "lightkeel-telemetry"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "opentelemetry",
  "opentelemetry-appender-tracing",
@@ -1426,7 +1501,7 @@ dependencies = [
 
 [[package]]
 name = "mongo-demo"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "futures",
@@ -1810,6 +1885,15 @@ name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+
+[[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
+]
 
 [[package]]
 name = "potential_utf"

@@ -35,6 +35,7 @@ pub struct Metrics {
     paused: IntGaugeVec,
     rejecting: IntGaugeVec,
     queue_controls: IntCounterVec,
+    schedule_runs: IntCounterVec,
     paged_in: IntCounterVec,
     wake_lag: HistogramVec,
     tasks_in_memory: IntGauge,
@@ -185,6 +186,12 @@ impl Metrics {
                 "queue_controls_total",
                 "Operator actions on queues; each also has an audit entry",
                 &["queue", "action"],
+            )?,
+            schedule_runs: counter(
+                &r,
+                "schedule_runs_total",
+                "Runs of schedules that came due, by outcome: started, duplicate, skipped_overlap, missed, paused, refused",
+                &["schedule", "outcome"],
             )?,
             paged_in: counter(
                 &r,
@@ -349,6 +356,12 @@ impl Metrics {
     pub fn record_poll(&self, queue: &str, got_tasks: bool) {
         let result = if got_tasks { "tasks" } else { "empty" };
         self.polls.with_label_values(&[queue, result]).inc();
+    }
+
+    pub fn record_schedule_run(&self, schedule: &str, outcome: &str) {
+        self.schedule_runs
+            .with_label_values(&[schedule, outcome])
+            .inc();
     }
 
     pub fn set_leader(&self, serving: bool) {

@@ -304,7 +304,9 @@ pub(crate) mod persistence {
                     Change::UpsertQueue { name, config } => {
                         self.queues.insert(name, config);
                     }
-                    Change::UpsertResource { .. } => {}
+                    Change::UpsertResource { .. }
+                    | Change::UpsertSchedule { .. }
+                    | Change::DeleteSchedule(_) => {}
                     Change::UpsertTask(r) => {
                         self.tasks.insert(r.id, *r);
                     }

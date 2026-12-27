@@ -150,7 +150,9 @@ async fn a_block_resumes_from_its_checkpoints_after_its_worker_dies() {
             poll_wait: Duration::from_millis(200),
             ..WorkerConfig::new("payments")
         };
-        let worker = Worker::new(client.clone(), cfg);
+        // Its own client, as a separate process has: a shared one would keep connections
+        // whose tasks die with this runtime, and the test's next request could take one.
+        let worker = Worker::new(Client::new(&base).unwrap(), cfg);
         let handler = Arc::new(Payments {
             ledger: Arc::clone(&ledger),
             hang: Some(Arc::clone(&hang)),

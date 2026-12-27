@@ -5,8 +5,8 @@
 use std::time::{Duration, Instant};
 
 use lightkeel_core::{
-    BlockSpec, BlockState, LimitMode, Outcome, ParallelSpec, QueueConfig, RateLimit,
-    ResourceConfig, Scheduler, Step, SubmitRequest, TaskState,
+    BlockSpec, BlockState, CatchUp, LimitMode, Outcome, Overlap, ParallelSpec, QueueConfig,
+    RateLimit, ResourceConfig, Schedule, ScheduleConfig, Scheduler, Step, SubmitRequest, TaskState,
 };
 use lightkeel_store::{PgStore, Store, StoreError, coalesce};
 use serde_json::json;
@@ -713,6 +713,72 @@ async fn rate_limits_survive_a_restart() -> Result<(), Box<dyn std::error::Error
         assert_eq!(snapshot.queues, [("q".to_owned(), queue.clone())]);
     }
     Ok(())
+}
+
+fn nightly(handled_until_ms: u64) -> Schedule {
+    Schedule {
+        config: ScheduleConfig {
+            cron: "0 3 * * *".into(),
+            time_zone: "Europe/Berlin".into(),
+            task: req(None),
+            catch_up: CatchUp::All,
+            overlap: Overlap::Queue,
+            key: Some("{name}-{date}".into()),
+            paused: false,
+        },
+        handled_until_ms,
+        last_task: None,
+        last_run_ms: None,
+    }
+}
+
+#[tokio::test]
+async fn a_schedule_and_its_run_survive_a_restart_together()
+-> Result<(), Box<dyn std::error::Error>> {
+    let Some(store) = fresh_store().await else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return Ok(());
+    };
+    let mut s = Scheduler::new(QueueConfig::default(), Duration::from_secs(60));
+    s.put_schedule("nightly", nightly(1_000))?;
+    s.put_schedule("hourly", nightly(1_000))?;
+    store.apply(&coalesce(s.drain_changes())).await?;
+
+    // A run: its task and the schedule's progress in one batch.
+    let (task, _) = s.submit(req(None), Instant::now())?;
+    let mut ran = nightly(2_000);
+    ran.last_task = Some(task.id);
+    ran.last_run_ms = Some(2_000);
+    s.put_schedule("nightly", ran.clone())?;
+    s.delete_schedule("hourly");
+    store.apply(&coalesce(s.drain_changes())).await?;
+
+    let loaded = store.load().await?;
+    assert_eq!(loaded.schedules, [("nightly".to_owned(), ran.clone())]);
+    assert!(loaded.tasks.iter().any(|t| t.id == task.id));
+    // Paged: the waiting run stays in the store, counted.
+    let paged = store.load_paged().await?;
+    assert_eq!(paged.schedules, [("nightly".to_owned(), ran)]);
+    assert_eq!(paged.paged.iter().map(|p| p.count).sum::<u64>(), 1);
+    Ok(())
+}
+
+#[test]
+fn coalesce_keeps_the_last_change_of_a_schedule() {
+    use lightkeel_core::Change;
+    let set = |n| Change::UpsertSchedule {
+        name: "nightly".into(),
+        schedule: Box::new(nightly(n)),
+    };
+    assert_eq!(coalesce(vec![set(1), set(2)]), [set(2)]);
+    assert_eq!(
+        coalesce(vec![set(1), Change::DeleteSchedule("nightly".into())]),
+        [Change::DeleteSchedule("nightly".into())]
+    );
+    assert_eq!(
+        coalesce(vec![Change::DeleteSchedule("nightly".into()), set(3)]),
+        [set(3)]
+    );
 }
 
 #[tokio::test]

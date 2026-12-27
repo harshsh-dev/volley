@@ -11,7 +11,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use lightkeel_core::{
     Error, LeasedTask, Outcome, QueueAction, QueueConfig, QueueStats, RateLimit, ResourceConfig,
-    SubmitRequest, TaskId, TaskState, TaskView,
+    Schedule, ScheduleConfig, ScheduleView, SubmitRequest, TaskId, TaskState, TaskView,
 };
 use lightkeel_store::{AuditQuery, DeadLetterEntry, DeadLetterQuery};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -21,6 +21,7 @@ use tracing::{Instrument, field};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use crate::history;
+use crate::schedule;
 use crate::state::{AppState, NotDurable};
 
 /// Longest a single long-poll or synchronous wait may block.
@@ -42,6 +43,11 @@ pub fn router_with_token(state: Arc<AppState>, token: Option<String>) -> Router 
             put(configure_resource).get(get_resource),
         )
         .route("/v1/resources/{name}/acquire", post(acquire))
+        .route("/v1/schedules", get(list_schedules))
+        .route(
+            "/v1/schedules/{name}",
+            put(put_schedule).get(get_schedule).delete(delete_schedule),
+        )
         .route("/v1/tasks", post(submit))
         .route(
             "/v1/tasks:batch",
@@ -176,6 +182,7 @@ pub enum ApiError {
     /// Applied in memory but not yet committed to the store; safe to retry with the
     /// same idempotency key.
     NotDurable,
+    NoSchedule(String),
 }
 
 impl From<Error> for ApiError {
@@ -222,6 +229,11 @@ impl ApiError {
                     "task {id} failed, but its dead letter was purged or never kept (it failed \
                      before this version); submit it again instead"
                 ),
+            ),
+            Self::NoSchedule(name) => (
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("schedule {name} does not exist"),
             ),
             Self::NotDurable => (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -328,6 +340,91 @@ async fn configure_resource(
     st.work_changed.notify_waiters();
     tracing::info!(resource = %name, ?config, "resource configured");
     Ok(Json(config))
+}
+
+async fn list_schedules(State(st): State<Arc<AppState>>) -> Json<Vec<ScheduleView>> {
+    let now_ms = schedule::unix_ms();
+    Json(st.run(|inner, _| {
+        inner
+            .sched
+            .schedules()
+            .map(|(name, s)| schedule::view(name, s, now_ms))
+            .collect()
+    }))
+}
+
+async fn get_schedule(
+    State(st): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> ApiResult<Json<ScheduleView>> {
+    let now_ms = schedule::unix_ms();
+    st.run(|inner, _| {
+        inner
+            .sched
+            .schedule(&name)
+            .map(|s| schedule::view(&name, s, now_ms))
+    })
+    .map(Json)
+    .ok_or(ApiError::NoSchedule(name))
+}
+
+/// Creates or replaces a schedule. Either way it counts from now: runs that came due
+/// before are not caught up. Runs it already started go on.
+async fn put_schedule(
+    State(st): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    Json(config): Json<ScheduleConfig>,
+) -> ApiResult<(StatusCode, Json<ScheduleView>)> {
+    schedule::parse(&config).map_err(invalid)?;
+    let now_ms = schedule::unix_ms();
+    let (view, created) = st
+        .run_durable(|inner, _| -> Result<_, Error> {
+            let existing = inner.sched.schedule(&name).cloned();
+            let created = existing.is_none();
+            let s = match existing {
+                Some(s) => Schedule {
+                    config,
+                    handled_until_ms: s.handled_until_ms.max(now_ms),
+                    ..s
+                },
+                None => Schedule {
+                    config,
+                    handled_until_ms: now_ms,
+                    last_task: None,
+                    last_run_ms: None,
+                },
+            };
+            inner.sched.put_schedule(&name, s.clone())?;
+            Ok((schedule::view(&name, &s, now_ms), created))
+        })
+        .await??;
+    tracing::info!(schedule = %name, cron = %view.config.cron, created, "schedule set");
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(view)))
+}
+
+/// Deletes a schedule and returns it as it was. Runs it started go on.
+async fn delete_schedule(
+    State(st): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> ApiResult<Json<ScheduleView>> {
+    let now_ms = schedule::unix_ms();
+    let deleted = st
+        .run_durable(|inner, _| {
+            let view = inner
+                .sched
+                .schedule(&name)
+                .map(|s| schedule::view(&name, s, now_ms));
+            inner.sched.delete_schedule(&name);
+            view
+        })
+        .await?;
+    tracing::info!(schedule = %name, found = deleted.is_some(), "schedule deleted");
+    deleted.map(Json).ok_or(ApiError::NoSchedule(name))
 }
 
 /// Who acts on a queue, and why. `actor` may also come as the `X-Actor` header.

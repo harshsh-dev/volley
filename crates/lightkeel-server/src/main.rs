@@ -113,6 +113,7 @@ async fn main() -> std::io::Result<()> {
             }
         })
     };
+    let schedules = tokio::spawn(lightkeel_server::schedule::run(Arc::clone(&state)));
     let _ = active.set(api::router_with_token(Arc::clone(&state), token));
     tracing::info!("serving as leader");
 
@@ -124,6 +125,7 @@ async fn main() -> std::io::Result<()> {
         } => tracing::info!("closing requests still in progress"),
     }
     ticker.abort();
+    schedules.abort();
     if state.flush().await.is_err() {
         tracing::error!("final flush to the store did not complete");
     }
@@ -214,6 +216,10 @@ async fn lead(
     for (name, config) in snapshot.resources {
         sched.restore_resource(name, config);
     }
+    let schedules = snapshot.schedules.len();
+    for (name, schedule) in snapshot.schedules {
+        sched.restore_schedule(name, schedule);
+    }
     sched.raise_seq(max_seq);
     for count in paged_counts {
         sched.add_paged(count);
@@ -225,6 +231,7 @@ async fn lead(
     sched.limit_finished(env_or("MAX_FINISHED_IN_MEMORY", DEFAULT_MAX_FINISHED));
     tracing::info!(
         queues,
+        schedules,
         tasks,
         graphs,
         paged,

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use lightkeel_core::{
     AuditEntry, Change, DeadLetter, GraphRecord, KeyRecord, PageRequest, PagedCount, QueueConfig,
-    ResourceConfig, Stored, TaskId, TaskRecord, TaskState,
+    ResourceConfig, Schedule, Stored, TaskId, TaskRecord, TaskState,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
 use sqlx::{Row, types::Json};
@@ -541,8 +541,26 @@ fn priority_of(v: i16) -> u8 {
     u8::try_from(v).unwrap_or(0)
 }
 
+/// Every schedule, by name.
+async fn load_schedules<'e, E: sqlx::PgExecutor<'e>>(
+    e: E,
+) -> Result<Vec<(String, Schedule)>, sqlx::Error> {
+    sqlx::query("SELECT name, schedule FROM lightkeel_schedules ORDER BY name")
+        .fetch_all(e)
+        .await?
+        .iter()
+        .map(|row| {
+            Ok((
+                row.try_get::<String, _>("name")?,
+                row.try_get::<Json<Schedule>, _>("schedule")?.0,
+            ))
+        })
+        .collect()
+}
+
 impl Store for PgStore {
     async fn load(&self) -> Result<Snapshot, StoreError> {
+        let schedules = load_schedules(&self.pool).await?;
         let resources = sqlx::query("SELECT name, config FROM lightkeel_resources")
             .fetch_all(&self.pool)
             .await?
@@ -581,6 +599,7 @@ impl Store for PgStore {
         Ok(Snapshot {
             queues,
             resources,
+            schedules,
             tasks,
             graphs,
             ..Snapshot::default()
@@ -636,6 +655,22 @@ impl Store for PgStore {
                     .bind(Json(config))
                     .execute(&mut *tx)
                     .await?;
+                }
+                Change::UpsertSchedule { name, schedule } => {
+                    sqlx::query(
+                        "INSERT INTO lightkeel_schedules (name, schedule) VALUES ($1, $2)
+                         ON CONFLICT (name) DO UPDATE SET schedule = EXCLUDED.schedule, updated_at = now()",
+                    )
+                    .bind(name)
+                    .bind(Json(schedule))
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                Change::DeleteSchedule(name) => {
+                    sqlx::query("DELETE FROM lightkeel_schedules WHERE name = $1")
+                        .bind(name)
+                        .execute(&mut *tx)
+                        .await?;
                 }
                 Change::DeleteTask(id) => deletes.push(*id),
                 Change::UpsertTask(r) => cols.push(r),
@@ -777,6 +812,7 @@ impl Store for PgStore {
         )
         .execute(&mut *tx)
         .await?;
+        let schedules = load_schedules(&mut *tx).await?;
         let resources = sqlx::query("SELECT name, config FROM lightkeel_resources")
             .fetch_all(&mut *tx)
             .await?
@@ -839,6 +875,7 @@ impl Store for PgStore {
         Ok(Snapshot {
             queues,
             resources,
+            schedules,
             tasks,
             graphs,
             paged,

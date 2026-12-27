@@ -7,3 +7,7 @@ reason = "rsa: only used by sqlx's MySQL driver, which is in Cargo.lock but neve
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0459"
 reason = "libsqlite3-sys: only used by sqlx's SQLite driver, which is in Cargo.lock but never compiled"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "chrono is unmaintained: only croner's optional chrono backend, which is in Cargo.lock but never compiled (the server builds croner with jiff)"

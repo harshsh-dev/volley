@@ -29,6 +29,7 @@ use crate::model::{
 use crate::packed::Packed;
 use crate::plan::{Actions, BlockState, Graph, NodeStatus, Step};
 use crate::ratelimit::{Bucket, LimitMode, MAX_RATE, RateLimit, ResourceConfig};
+use crate::schedule::Schedule;
 use crate::validate;
 
 mod fanout;
@@ -580,6 +581,9 @@ pub struct Scheduler {
     dirty_queues: HashSet<String>,
     resources: HashMap<String, Resource>,
     dirty_resources: HashSet<String>,
+    /// Schedules by name, and those changed (set or deleted) since the last `drain_changes`.
+    schedules: BTreeMap<String, Schedule>,
+    dirty_schedules: BTreeSet<String>,
     /// Multi-block tasks, by task id.
     graphs: HashMap<TaskId, Box<GraphTask>>,
     graph_idempotency: HashMap<(String, String), TaskId>,
@@ -951,6 +955,8 @@ impl Scheduler {
             dirty_queues: HashSet::new(),
             resources: HashMap::new(),
             dirty_resources: HashSet::new(),
+            schedules: BTreeMap::new(),
+            dirty_schedules: BTreeSet::new(),
             graphs: HashMap::new(),
             graph_idempotency: HashMap::new(),
             finished_graphs: VecDeque::new(),
@@ -1397,6 +1403,43 @@ impl Scheduler {
 
     pub fn resource_config(&self, name: &str) -> Option<ResourceConfig> {
         self.resources.get(name).map(|r| r.config)
+    }
+
+    /// Creates or replaces a schedule. Its task must be one `submit` would take; the cron
+    /// expression and time zone are the caller's to check.
+    pub fn put_schedule(&mut self, name: &str, schedule: Schedule) -> Result<(), Error> {
+        validate_schedule_name(name)?;
+        validate_name(&schedule.config.task.queue)?;
+        validate::submit(&schedule.config.task)?;
+        if schedule.config.task.plan.is_none() && schedule.config.task.on_failure.is_some() {
+            return Err(Error::Invalid("on_failure needs a plan".into()));
+        }
+        self.schedules.insert(name.to_owned(), schedule);
+        self.dirty_schedules.insert(name.to_owned());
+        Ok(())
+    }
+
+    /// Puts back a persisted schedule.
+    pub fn restore_schedule(&mut self, name: String, schedule: Schedule) {
+        self.schedules.insert(name, schedule);
+    }
+
+    /// Deletes a schedule; false if there was none. Runs it started go on.
+    pub fn delete_schedule(&mut self, name: &str) -> bool {
+        let found = self.schedules.remove(name).is_some();
+        if found {
+            self.dirty_schedules.insert(name.to_owned());
+        }
+        found
+    }
+
+    pub fn schedule(&self, name: &str) -> Option<&Schedule> {
+        self.schedules.get(name)
+    }
+
+    /// Every schedule, by name.
+    pub fn schedules(&self) -> impl Iterator<Item = (&String, &Schedule)> {
+        self.schedules.iter()
     }
 
     /// Asks to call a resource once. `None`: go ahead; otherwise ask again after that long.
@@ -3145,6 +3188,15 @@ impl Scheduler {
                 });
             }
         }
+        for name in std::mem::take(&mut self.dirty_schedules) {
+            out.push(match self.schedules.get(&name) {
+                Some(s) => Change::UpsertSchedule {
+                    name,
+                    schedule: Box::new(s.clone()),
+                },
+                None => Change::DeleteSchedule(name),
+            });
+        }
         for name in std::mem::take(&mut self.dirty_queues) {
             if let Some(q) = self.queues.get(&name) {
                 out.push(Change::UpsertQueue {
@@ -3554,6 +3606,14 @@ fn validate_name(name: &str) -> Result<(), Error> {
             "queue name must be 1-128 characters of [A-Za-z0-9-_.], got {name:?}"
         )))
     }
+}
+
+fn validate_schedule_name(name: &str) -> Result<(), Error> {
+    validate_name(name).map_err(|_| {
+        Error::Invalid(format!(
+            "schedule name must be 1-128 characters of [A-Za-z0-9-_.], got {name:?}"
+        ))
+    })
 }
 
 fn validate_rate(limit: RateLimit) -> Result<(), Error> {
