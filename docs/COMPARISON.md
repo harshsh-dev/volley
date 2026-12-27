@@ -62,9 +62,13 @@ minutes and have dozens of samples.
 - **Hatchet's fan-out parent holds a worker slot** while it waits for its children; this
   orchestrator's parent waits without a worker, Temporal's parent workflow without a slot.
 - **Crash.** Submitters and workers keep running through the kill and retry. This orchestrator ran
-  all 20,000; 16 ran twice because their completions were in flight when the server died, so their
-  leases expired and they ran again. That is at-least-once delivery, as documented: make a step
-  idempotent when it matters. One Hatchet task never ran: 15 minutes after the restart its server
+  all 20,000; 16 ran twice. To keep polls fast, the server hands out a task before the lease is
+  saved; submits and completions wait for PostgreSQL, leases do not. The 16 were handed out in the
+  last few milliseconds before the kill: the workers ran them, but after the restart the tasks were
+  back in the queue, ran again, and the first completions were refused as stale. That is the
+  documented at-least-once delivery: make a step idempotent when it matters. Temporal and Hatchet
+  also deliver at least once; at their rates (157 and about 380 per second here) far fewer tasks
+  were handed out in the same instant. One Hatchet task never ran: 15 minutes after the restart its server
   still listed it as queued or running. One run each, so a single stuck task may not repeat.
 - **Tuning.** Temporal got more pollers than its default, a larger SQL connection pool, a higher
   pending-children limit, `GOMEMLIMIT`, the best shard count of three tried, and a tree for the
