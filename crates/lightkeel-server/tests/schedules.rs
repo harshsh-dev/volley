@@ -115,11 +115,17 @@ async fn delete(base: &str, name: &str) -> u16 {
     .0
 }
 
-/// Sets a schedule and returns the time it counts from.
+/// Sets a schedule and returns the time it counts from: now.
 async fn set(base: &str, name: &str, body: Value) -> u64 {
     let (status, view) = put(base, name, body).await;
     assert!(status == 201 || status == 200, "{status}: {view}");
-    view["handled_until_ms"].as_u64().unwrap()
+    let from = view["handled_until_ms"].as_u64().unwrap();
+    let now = schedule::unix_ms();
+    assert!(
+        now.abs_diff(from) < 10_000,
+        "counts from now ({now}), not {from}"
+    );
+    from
 }
 
 fn hourly(extra: Value) -> Value {
@@ -432,6 +438,51 @@ async fn catch_up_after_downtime_follows_each_policy() {
         text.contains(r#"lightkeel_schedule_runs_total{outcome="missed",schedule="skip"} 5"#),
         "{text}"
     );
+}
+
+#[tokio::test]
+async fn caught_up_runs_overlap_each_other_too() {
+    let (st, base) = in_memory().await;
+    let from = set(
+        &base,
+        "s",
+        hourly(json!({"catch_up": "all", "overlap": "skip"})),
+    )
+    .await;
+    // Three runs came due while down. No worker runs them: the first is still queued.
+    let fired = schedule::fire_due(&st, next_hour(from) + 2 * HOUR + 10 * MIN).await;
+    assert_eq!(
+        outcomes_of(&fired, "s"),
+        [
+            Outcome::Started,
+            Outcome::SkippedOverlap,
+            Outcome::SkippedOverlap
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_leader_starts_runs_on_its_own_clock() {
+    let (st, base) = in_memory().await;
+    set(
+        &base,
+        "every-second",
+        json!({"cron": "* * * * * *", "overlap": "queue", "task": {"queue": "q"}}),
+    )
+    .await;
+    let runner = tokio::spawn(schedule::run(Arc::clone(&st)));
+    let started = Instant::now();
+    let mut view = Value::Null;
+    while started.elapsed() < Duration::from_secs(10) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        view = get(&base, "/v1/schedules/every-second").await.1;
+        if view.get("last_task_id").is_some() {
+            break;
+        }
+    }
+    runner.abort();
+    let id = view["last_task_id"].as_str().expect("a run started");
+    assert_eq!(get(&base, &format!("/v1/tasks/{id}")).await.0, 200);
 }
 
 #[tokio::test]

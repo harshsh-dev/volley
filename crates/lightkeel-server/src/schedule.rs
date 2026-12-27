@@ -208,17 +208,12 @@ pub fn due(plan: &Plan, handled_until_ms: u64, now_ms: u64, catch_up: CatchUp) -
         runs.push(t);
         missed = missed.saturating_sub(1);
     }
+    // At most 60 runs are on time (one a second for a minute), so none are left for later.
     runs.extend(on_time);
-    // More on-time runs than one pass starts (a seconds schedule): leave the rest for later.
-    let handled = if runs.len() >= MAX_RUNS_PER_PASS {
-        runs.last().copied().unwrap_or(latest)
-    } else {
-        latest
-    };
     Due {
         runs,
         missed,
-        handled_until_ms: handled,
+        handled_until_ms: latest,
     }
 }
 
@@ -526,6 +521,19 @@ mod tests {
 
     const MIN: u64 = 60_000;
     const HOUR: u64 = 60 * MIN;
+
+    #[test]
+    fn a_key_template_has_a_length_limit() {
+        let mut c = config("0 3 * * *", "UTC");
+        let long = |n: usize| format!("{{date}}{}", "x".repeat(n - "{date}".len()));
+        c.key = Some(long(MAX_KEY_TEMPLATE_LEN));
+        assert!(
+            parse(&c).is_ok(),
+            "{MAX_KEY_TEMPLATE_LEN} characters are fine"
+        );
+        c.key = Some(long(MAX_KEY_TEMPLATE_LEN + 1));
+        assert!(parse(&c).expect_err("too long").contains("longer"));
+    }
 
     #[test]
     fn a_bad_schedule_is_refused_with_the_reason() {
