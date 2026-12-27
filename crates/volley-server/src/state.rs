@@ -331,6 +331,15 @@ impl AppState {
         self.run(|inner, now| inner.sched.poll_submitted(queue, max, committed, now))
     }
 
+    /// When a poll that `lease` gave nothing should try again because of a rate limit.
+    pub fn rate_wait(&self, queue: &str) -> Option<Duration> {
+        if !self.is_serving() {
+            return None;
+        }
+        let committed = self.committed.load(Ordering::Acquire);
+        self.run(|inner, now| inner.sched.rate_wait(queue, committed, now))
+    }
+
     /// The task of an idempotency key that only the store holds: a waiting task paged out
     /// of memory, or (with `archived`) the archived record of a removed task. `Ok(None)`
     /// means the key is free or in memory, so the submit goes to the scheduler, which decides.

@@ -9,14 +9,14 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::sync::oneshot;
 use tracing::{Instrument, field};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use volley_core::{
-    Error, LeasedTask, Outcome, QueueAction, QueueConfig, QueueStats, SubmitRequest, TaskId,
-    TaskState, TaskView,
+    Error, LeasedTask, Outcome, QueueAction, QueueConfig, QueueStats, RateLimit, ResourceConfig,
+    SubmitRequest, TaskId, TaskState, TaskView,
 };
 use volley_store::{AuditQuery, DeadLetterEntry, DeadLetterQuery};
 
@@ -37,6 +37,11 @@ pub fn router_with_token(state: Arc<AppState>, token: Option<String>) -> Router 
     Router::new()
         .route("/v1/queues", get(list_queues))
         .route("/v1/queues/{name}", put(configure_queue).get(get_queue))
+        .route(
+            "/v1/resources/{name}",
+            put(configure_resource).get(get_resource),
+        )
+        .route("/v1/resources/{name}/acquire", post(acquire))
         .route("/v1/tasks", post(submit))
         .route(
             "/v1/tasks:batch",
@@ -251,18 +256,77 @@ async fn get_queue(
         .ok_or_else(|| ApiError::Domain(Error::Invalid(format!("queue {name} does not exist"))))
 }
 
+/// A queue update. A client that does not know the rate limit fields must not remove a limit
+/// by leaving them out: a missing `rate_limit` or `resource` keeps the current value, and only
+/// an explicit `null` removes it.
+#[derive(Deserialize)]
+struct QueueUpdate {
+    #[serde(flatten)]
+    config: QueueConfig,
+    #[serde(default, deserialize_with = "present")]
+    rate_limit: Option<Option<RateLimit>>,
+    #[serde(default, deserialize_with = "present")]
+    resource: Option<Option<String>>,
+}
+
+/// Runs only for a key that is present: `null` gives `Some(None)`, a value `Some(Some(v))`.
+/// A missing key falls back to the field's default, `None`.
+fn present<'de, T, D>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
 async fn configure_queue(
     State(st): State<Arc<AppState>>,
     Path(name): Path<String>,
-    Json(config): Json<QueueConfig>,
+    Json(update): Json<QueueUpdate>,
 ) -> ApiResult<Json<QueueConfig>> {
+    let QueueUpdate {
+        mut config,
+        rate_limit,
+        resource,
+    } = update;
     let config = st
         .run_durable(|inner, _| -> Result<_, Error> {
+            let current = inner.sched.queue_config(&name);
+            config.rate_limit = match rate_limit {
+                Some(given) => given,
+                None => current.and_then(|c| c.rate_limit),
+            };
+            config.resource = match resource {
+                Some(given) => given,
+                None => current.and_then(|c| c.resource.clone()),
+            };
             inner.sched.configure_queue(&name, config)?;
             Ok(inner.sched.queue_config(&name).cloned().unwrap_or_default())
         })
         .await??;
+    st.work_changed.notify_waiters(); // a limit may have been raised
     tracing::info!(queue = %name, ?config, "queue configured");
+    Ok(Json(config))
+}
+
+async fn get_resource(
+    State(st): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> ApiResult<Json<ResourceConfig>> {
+    st.run(|inner, _| inner.sched.resource_config(&name))
+        .map(Json)
+        .ok_or_else(|| ApiError::Domain(Error::Invalid(format!("resource {name} does not exist"))))
+}
+
+async fn configure_resource(
+    State(st): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    Json(config): Json<ResourceConfig>,
+) -> ApiResult<Json<ResourceConfig>> {
+    st.run_durable(|inner, _| inner.sched.configure_resource(&name, config))
+        .await??;
+    st.work_changed.notify_waiters();
+    tracing::info!(resource = %name, ?config, "resource configured");
     Ok(Json(config))
 }
 
@@ -355,6 +419,39 @@ async fn control_queue(
         .await??;
     tracing::warn!(queue = %name, %actor, action = action.as_str(), "queue control applied");
     Ok(Json(config))
+}
+
+#[derive(Deserialize)]
+struct AcquireBody {
+    #[serde(default)]
+    wait_ms: u64,
+}
+
+#[derive(Serialize)]
+struct AcquireResponse {
+    granted: bool,
+}
+
+/// Longest sleep between tries, so a changed limit reaches waiting callers soon.
+const ACQUIRE_RECHECK: Duration = Duration::from_millis(100);
+
+/// Waits up to `wait_ms` for permission to call a resource once.
+async fn acquire(
+    State(st): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    Json(body): Json<AcquireBody>,
+) -> ApiResult<Json<AcquireResponse>> {
+    let deadline = Instant::now() + Duration::from_millis(body.wait_ms).min(MAX_WAIT);
+    loop {
+        let Some(wait) = st.run(|inner, now| inner.sched.acquire(&name, now))? else {
+            return Ok(Json(AcquireResponse { granted: true }));
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(Json(AcquireResponse { granted: false }));
+        }
+        tokio::time::sleep(wait.min(left).min(ACQUIRE_RECHECK)).await;
+    }
 }
 
 #[derive(Deserialize)]
@@ -1212,12 +1309,21 @@ async fn poll(State(st): State<Arc<AppState>>, Json(body): Json<PollBody>) -> Js
                 queue_paused,
             });
         }
+        // A rate limit frees up with time, not with an event.
+        // A poll that asks for no tasks has nothing to wake up for.
+        let rate_wait = (max > 0).then(|| st.rate_wait(&body.queue)).flatten();
+        let wake = rate_wait.map_or(deadline, |wait| {
+            deadline.min(Instant::now() + wait.max(MIN_RATE_SLEEP))
+        });
         tokio::select! {
             () = &mut notified => {}
-            () = tokio::time::sleep_until(deadline.into()) => {}
+            () = tokio::time::sleep_until(wake.into()) => {}
         }
     }
 }
+
+/// Shortest sleep of a poll held back by a rate limit.
+const MIN_RATE_SLEEP: Duration = Duration::from_millis(1);
 
 async fn metrics(State(st): State<Arc<AppState>>) -> impl IntoResponse {
     (
