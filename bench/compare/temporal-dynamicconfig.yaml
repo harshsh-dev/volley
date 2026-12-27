@@ -1,0 +1,4 @@
+# Pending children per parent; the default is 2,000. The fan-out tree needs only 1,000; the limit
+# is kept as in the measured runs.
+limit.numPendingChildExecutions.error:
+  - value: 10000

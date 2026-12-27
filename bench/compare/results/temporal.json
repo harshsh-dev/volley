@@ -1,0 +1,130 @@
+{
+  "clients": 64,
+  "crash": {
+    "executions": 20008,
+    "executions_before_kill": 10002,
+    "killed_after_s": 72.074004167,
+    "longest_pause_s": 2.107573084,
+    "never_ran": 0,
+    "per_second": 157.10594983141436,
+    "resources": {
+      "db": {
+        "cpu_mean": 1.7652435897435896,
+        "cpu_peak": 2.1383,
+        "mem_peak_mb": 836.3
+      },
+      "server": {
+        "cpu_mean": 1.4990435897435894,
+        "cpu_peak": 1.7024000000000001,
+        "mem_peak_mb": 1231.872
+      }
+    },
+    "seconds": 127.302626167,
+    "submit_errors": 0,
+    "submitted": 20000,
+    "twice": 0,
+    "units": 20000
+  },
+  "date": "2026-12-27T06:37:33Z",
+  "drain": {
+    "executions": 100000,
+    "per_second": 66.63471885061789,
+    "resources": {
+      "db": {
+        "cpu_mean": 1.1548455913978515,
+        "cpu_peak": 2.0966,
+        "mem_peak_mb": 963
+      },
+      "server": {
+        "cpu_mean": 1.814009247311828,
+        "cpu_peak": 2.0766,
+        "mem_peak_mb": 2019.328
+      }
+    },
+    "seconds": 1500.7191705,
+    "twice": 0,
+    "units": 100000
+  },
+  "fanout": {
+    "children": 10000,
+    "children_run": 10000,
+    "resources": {
+      "db": {
+        "cpu_mean": 1.0800607142857148,
+        "cpu_peak": 1.6908,
+        "mem_peak_mb": 778.5
+      },
+      "server": {
+        "cpu_mean": 1.2457928571428571,
+        "cpu_peak": 1.4378,
+        "mem_peak_mb": 761.5
+      }
+    },
+    "seconds": 94.855361666,
+    "twice": 0
+  },
+  "note": "Three runs on fresh stacks with the same settings. submit, drain and workflow: one run, from 2026-12-27 01:09. crash: a run of fanout and crash from 12:02; its fan-out still used a flat parent, which Temporal terminated, and 8 of its children finished after the crash phase began (20,008 executions; every crash unit ran once). fanout: a run with the tree parent, from 12:07.",
+  "slots": 1000,
+  "submit": {
+    "errors": 0,
+    "latency_ms": {
+      "max": 977.063,
+      "p50": 120.404,
+      "p95": 423.509,
+      "p99": 563.138
+    },
+    "per_second": 397.1123924727854,
+    "resources": {
+      "db": {
+        "cpu_mean": 2.0050719999999997,
+        "cpu_peak": 2.1542,
+        "mem_peak_mb": 819.6
+      },
+      "server": {
+        "cpu_mean": 1.1283866666666666,
+        "cpu_peak": 2.0197,
+        "mem_peak_mb": 1854.464
+      }
+    },
+    "seconds": 251.817878,
+    "units": 100000
+  },
+  "system": "temporal",
+  "workflow": {
+    "callers": 200,
+    "errors": 0,
+    "latency_ms": {
+      "max": 80303.052,
+      "p50": 9618.183,
+      "p95": 17908.782,
+      "p99": 29541.862
+    },
+    "one_caller_last_step_ran_ms": {
+      "max": 432.687,
+      "p50": 38.654,
+      "p95": 301.114,
+      "p99": 385.933
+    },
+    "one_caller_latency_ms": {
+      "max": 481.326,
+      "p50": 51.298,
+      "p95": 359.447,
+      "p99": 439.822
+    },
+    "per_second": 18.769588248745112,
+    "resources": {
+      "db": {
+        "cpu_mean": 0.6499908571428572,
+        "cpu_peak": 1.5549000000000002,
+        "mem_peak_mb": 941.4
+      },
+      "server": {
+        "cpu_mean": 1.8298782857142848,
+        "cpu_peak": 2.0728,
+        "mem_peak_mb": 1957.888
+      }
+    },
+    "seconds": 532.776737959,
+    "workflows": 10000
+  }
+}

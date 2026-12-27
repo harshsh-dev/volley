@@ -233,6 +233,9 @@ its state from PostgreSQL.
 Each on one machine. Details, limits and how to repeat them: [benchmarks](docs/benchmarks.md) and the
 [MongoDB test](docs/E2E_MONGO.md).
 
+The same workloads against Temporal and Hatchet, with equal CPU and memory for each:
+[comparison](docs/COMPARISON.md).
+
 ### Adding workers
 
 The same 20,000 three-block workflows (MongoDB read, HTTP API call, MongoDB write), run three times while

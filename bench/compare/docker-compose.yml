@@ -1,0 +1,84 @@
+# Each system with its own PostgreSQL 17 and the same limits. Run one profile at a time:
+#   docker compose -p wo-compare --profile wo up -d        (or temporal, hatchet)
+# See README.md.
+name: wo-compare
+
+x-limits: &limits
+  cpus: 2
+  mem_limit: 2g
+x-db: &db
+  image: postgres:17
+  <<: *limits
+  environment:
+    POSTGRES_PASSWORD: bench
+  command: ["postgres", "-c", "max_connections=500", "-c", "shared_buffers=512MB"]
+  healthcheck:
+    test: ["CMD", "pg_isready", "-U", "postgres"]
+    interval: 1s
+    retries: 60
+
+services:
+  wo-db:
+    <<: *db
+    profiles: ["wo"]
+  wo:
+    profiles: ["wo"]
+    image: worker-orchestrator:dev
+    <<: *limits
+    environment:
+      DATABASE_URL: postgres://postgres:bench@wo-db:5432/postgres
+      BIND_ADDR: 0.0.0.0:8080
+      RUST_LOG: warn
+    ports: ["127.0.0.1:18080:8080"]
+    depends_on:
+      wo-db: { condition: service_healthy }
+
+  temporal-db:
+    <<: *db
+    profiles: ["temporal"]
+  temporal:
+    profiles: ["temporal"]
+    image: temporalio/auto-setup:${TEMPORAL_TAG:-latest}
+    <<: *limits
+    environment:
+      DB: postgres12
+      DB_PORT: "5432"
+      POSTGRES_USER: postgres
+      POSTGRES_PWD: bench
+      POSTGRES_SEEDS: temporal-db
+      # Temporal's default, and the best of 4, 16 and 64 here (see README.md).
+      NUM_HISTORY_SHARDS: "${TEMPORAL_SHARDS:-4}"
+      SQL_MAX_CONNS: "50"
+      # Without it the Go runtime does not see the 2 GB cgroup limit: at 100k open
+      # workflows the server grew to the limit and was killed.
+      GOMEMLIMIT: 1800MiB
+      DYNAMIC_CONFIG_FILE_PATH: /etc/temporal/config/dynamicconfig/bench.yaml
+    volumes:
+      - ./temporal-dynamicconfig.yaml:/etc/temporal/config/dynamicconfig/bench.yaml:ro
+    ports: ["127.0.0.1:7233:7233"]
+    depends_on:
+      temporal-db: { condition: service_healthy }
+
+  hatchet-db:
+    <<: *db
+    profiles: ["hatchet"]
+  hatchet:
+    profiles: ["hatchet"]
+    image: ghcr.io/hatchet-dev/hatchet/hatchet-lite:${HATCHET_TAG:-latest}
+    <<: *limits
+    environment:
+      DATABASE_URL: postgresql://postgres:bench@hatchet-db:5432/postgres?sslmode=disable
+      SERVER_MSGQUEUE_KIND: postgres
+      SERVER_AUTH_COOKIE_DOMAIN: localhost
+      SERVER_AUTH_COOKIE_INSECURE: "t"
+      SERVER_AUTH_SET_EMAIL_VERIFIED: "t"
+      SERVER_GRPC_BIND_ADDRESS: 0.0.0.0
+      SERVER_GRPC_INSECURE: "t"
+      SERVER_GRPC_PORT: "7077"
+      SERVER_GRPC_BROADCAST_ADDRESS: localhost:7077
+      SERVER_INTERNAL_CLIENT_INTERNAL_GRPC_BROADCAST_ADDRESS: localhost:7077
+      SERVER_URL: http://localhost:8888
+      SERVER_DEFAULT_ENGINE_VERSION: V1
+    ports: ["127.0.0.1:8888:8888", "127.0.0.1:7077:7077"]
+    depends_on:
+      hatchet-db: { condition: service_healthy }
