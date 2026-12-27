@@ -3,6 +3,12 @@ name = "volley-sdk"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Client and worker for Volley: queues, limits, retries and workflows on PostgreSQL"
+readme = "README.md"
+keywords = ["orchestrator", "workflow", "task-queue", "worker", "durable-execution"]
+categories = ["asynchronous", "web-programming::http-client"]
 
 [dependencies]
 opentelemetry = "0.33.1"
@@ -14,7 +20,7 @@ tokio = { version = "1.54.2", features = ["full"] }
 tracing = "0.1.44"
 tracing-opentelemetry = "0.34.0"
 uuid = { version = "1.29.3", features = ["v4"] }
-volley-core = { version = "0.5.0", path = "../volley-core" }
+volley-core = { version = "0.5.1", path = "../volley-core" }
 
 [lints]
 workspace = true

@@ -3,6 +3,7 @@ name = "volley-store"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 rust-version.workspace = true
 
 [dependencies]
@@ -12,7 +13,7 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["time"] }
 tracing = "0.1.45"
 uuid = "1.26.1"
-volley-core = { version = "0.5.0", path = "../volley-core" }
+volley-core = { version = "0.5.1", path = "../volley-core" }
 
 [lints]
 workspace = true

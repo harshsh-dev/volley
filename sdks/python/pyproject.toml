@@ -3,12 +3,28 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "volley"
-version = "0.5.0"
+# Installed as volley-sdk, imported as volley.
+name = "volley-sdk"
+version = "0.5.1"
 description = "Client and worker for Volley, a task orchestrator"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+keywords = ["orchestrator", "workflow", "task-queue", "worker", "durable-execution"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Distributed Computing",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/harshsh-dev/volley"
+Documentation = "https://github.com/harshsh-dev/volley/blob/main/sdks/python/README.md"
+Source = "https://github.com/harshsh-dev/volley/tree/main/sdks/python"
+Issues = "https://github.com/harshsh-dev/volley/issues"
 
 [tool.setuptools]
 packages = ["volley"]

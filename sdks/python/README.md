@@ -3,8 +3,10 @@
 Python 3.9 or newer, no dependencies.
 
 ```sh
-pip install "git+https://github.com/harshsh-dev/volley@v0.5.0#subdirectory=sdks/python"
+pip install volley-sdk
 ```
+
+The package is `volley-sdk`; the module you import is `volley`.
 
 ```python
 from volley import Client, Worker, sequence

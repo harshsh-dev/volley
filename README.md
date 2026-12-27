@@ -52,90 +52,17 @@ curl -X POST localhost:8080/v1/workers/poll -H 'content-type: application/json' 
   -d '{"queue":"emails","worker_id":"w1","max_tasks":1,"wait_ms":1000}'
 ```
 
-## A worker in Rust
+## Install an SDK
 
-Add the SDK to `Cargo.toml`:
+| Language | Install | Guide |
+| --- | --- | --- |
+| Rust | `cargo add volley-sdk` | [crates/volley-sdk](crates/volley-sdk/README.md) |
+| Python 3.9+ | `pip install volley-sdk` | [sdks/python](sdks/python/README.md) |
+| Java 17+ | `implementation("io.github.harshsh-dev:volley-sdk:0.5.1")` | [sdks/java](sdks/java/README.md) |
+| Go 1.22+ | `go get github.com/harshsh-dev/volley/sdks/go` | [sdks/go](sdks/go/README.md) |
 
-```toml
-volley-sdk = { git = "https://github.com/harshsh-dev/volley", tag = "v0.5.0" }
-```
-
-This workflow has two blocks; the second one uses the result of the first. Run it with
-`cargo run -p volley-sdk --example hello`.
-
-```rust
-use std::sync::Arc;
-use std::time::Duration;
-
-use serde_json::{Value, json};
-use volley_sdk::{
-    Client, Handler, HandlerError, Step, SubmitRequest, TaskContext, Worker, WorkerConfig,
-};
-
-struct Hello;
-
-impl Handler for Hello {
-    async fn handle(&self, ctx: TaskContext) -> Result<Value, HandlerError> {
-        match ctx.block.as_deref() {
-            Some("load") => Ok(json!({ "name": ctx.task_payload["name"] })),
-            Some("greet") => {
-                let name = ctx.results["load"]["name"].as_str().unwrap_or("nobody");
-                Ok(json!(format!("Hello, {name}!")))
-            }
-            other => Err(HandlerError::fatal(format!("unknown block {other:?}"))),
-        }
-    }
-}
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let url = std::env::var("ORCH_URL").unwrap_or("http://localhost:8080".into());
-    let client = Client::from_env(url)?; // sends API_TOKEN if it is set
-
-    let worker = Worker::new(client.clone(), WorkerConfig::new("greetings"));
-    tokio::spawn(worker.run(Arc::new(Hello), std::future::pending()));
-
-    let request = SubmitRequest {
-        queue: "greetings".into(),
-        payload: json!({ "name": "Ada" }),
-        // Tasks with the same key run one at a time, in arrival order.
-        concurrency_key: Some("customer-42".into()),
-        plan: Some(Step::sequence([Step::block("load"), Step::block("greet")])),
-        ..SubmitRequest::default()
-    };
-    let task = client
-        .submit_and_wait(&request, Duration::from_secs(10))
-        .await?;
-    println!("{:?}: {:?}", task.state, task.blocks);
-    Ok(())
-}
-```
-
-### Child tasks
-
-When a handler only learns at run time how much work there is, it starts child tasks and waits for them.
-The worker is free while they run; the handler runs again when they are done, and its `spawn` then
-creates nothing twice. Cancelling the parent cancels its children.
-
-```rust
-async fn handle(&self, mut ctx: TaskContext) -> Result<Value, HandlerError> {
-    let rows: Vec<Value> = serde_json::from_value(ctx.payload["rows"].clone()).unwrap_or_default();
-    let children = rows
-        .into_iter()
-        .map(|row| SubmitRequest { queue: "rows".into(), payload: row, ..SubmitRequest::default() })
-        .collect();
-    ctx.spawn("rows", children).await?;
-    let group = ctx.await_all("rows").await?; // also await_any, await_at_least(n)
-    Ok(json!({ "succeeded": group.succeeded, "failed": group.failed }))
-}
-```
-
-`GET /v1/tasks/{id}/children?group=rows` lists them. Details: [child tasks](docs/BLOCKS.md#child-tasks-dynamic-fan-out).
-
-## Java, Python and Go
-
-The [SDKs](sdks/README.md) for [Java](sdks/java), [Python](sdks/python) and [Go](sdks/go) all work the
-same way. In Python, the same workflow is:
+All of them work the same way ([what they have in common](sdks/README.md)). A worker and a workflow of two
+blocks, the second using the result of the first, in Python:
 
 ```python
 from volley import Client, Worker, sequence
@@ -156,251 +83,74 @@ with worker:
     print(task.result["greet"])
 ```
 
-Moving a Java project from Temporal? See [what maps to what](sdks/java/README.md#coming-from-temporal).
-Workers in other languages use the [HTTP API](#api): poll, send heartbeats, complete.
-
-## What you see
-
-**Every workflow**, with its state, duration and trace. Search by ID or idempotency key.
-
-![List of workflows](docs/img/workflow-list.png)
-
-**One workflow.** Here the worker died during `price-order`: its lease expired, and the block was retried
-and completed. Click an activity to see only its logs.
-
-![Timeline, event history and logs of one workflow](docs/img/workflow-detail.png)
-
-**Its trace** in Jaeger, through every service it touched. Here `charge` and `reserve-stock` run in parallel.
-
-![Trace of an order workflow in Jaeger](docs/img/trace.png)
-
-More in [Workflow pages](docs/WORKFLOW_UI.md).
+Other languages use the [HTTP API](docs/API.md): poll, send heartbeats, complete. Moving from Temporal? See
+[what maps to what](sdks/java/README.md#coming-from-temporal).
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    S[Your service] -- submit --> O[Orchestrator]
+    S[Your service] -- submit --> O[Volley]
     O -- every change --> P[(PostgreSQL)]
     W[Workers] -- poll, heartbeat, complete --> O
     O -. metrics, traces, logs .-> G[Grafana and Jaeger]
 ```
 
-Workers pull tasks, so they need no open port, and you add capacity by starting more of them. The orchestrator
-decides everything in memory and answers `2xx` only once the change is committed. After a restart it rebuilds
-its state from PostgreSQL.
+Workers pull tasks, so they need no open port, and you add capacity by starting more of them. Volley decides
+in memory and answers `2xx` only once the change is committed to PostgreSQL. A task runs at least once, a
+late worker cannot overwrite a newer one, and a standby takes over within a second when the leader dies.
+Queues, leases, keys and the guarantees in detail: [how Volley works](docs/CONCEPTS.md).
 
-| Concept | Meaning |
-| --- | --- |
-| Queue | Named stream of tasks with limits: `max_running`, `max_per_key`, `lease_ms`, `max_attempts`, `retry_backoff_ms`, `idempotency_ttl_ms`, `rate_limit`, `resource` (see [rate limits](#rate-limits)) |
-| Concurrency limit | At most `max_running` executions of a queue hold a permit at once; the rest wait in priority, then arrival order |
-| Concurrency key | Tasks with the same key run at most `max_per_key` at a time (1 = serial, in order); different keys run in parallel |
-| Lease | A worker holds a task for `lease_ms`, extended by heartbeats. An expired lease releases the permit and the task is retried (at-least-once) |
-| Idempotency key | Resubmitting with the same key returns the original task, for `idempotency_ttl_ms` (default 7 days) after it finished, even once the task itself was removed. See [below](#idempotency-keys) |
-| Start deadline | A task not started within `start_deadline_ms` expires instead of running late |
-| Timeouts | `timeout_ms`: longest one attempt may run, even while its worker heartbeats; then it fails and is retried. `max_duration_ms`: longest all attempts together may take, from the first start; then it fails for good. Per task, or per block in a plan |
-| Pause, drain | Operators pause a queue (no new leases), drain it (no new tasks), and resume it; each action is audited and counted. See [`docs/QUEUE_CONTROLS.md`](docs/QUEUE_CONTROLS.md) |
-| Retry policies | Per task and per block: first wait, multiplier, longest wait, attempts, and errors that are never retried; shown in task details with the next retry time. See [`docs/RETRY_POLICY.md`](docs/RETRY_POLICY.md) |
-| Dead letters | A task that fails for good can be listed by queue, error and time, and replayed alone or in bulk; replays are linked to their original. See [`docs/DEAD_LETTERS.md`](docs/DEAD_LETTERS.md) |
-| Batch, outbox | `POST /v1/tasks:batch` submits up to 1,000 tasks at once. `volley-relay` submits an outbox table that a service writes in its own transactions; `volley-kafka-bridge` submits Kafka messages. See [`docs/OUTBOX.md`](docs/OUTBOX.md) |
-| Sync submit | `wait_ms` on submit: the call waits for the result (up to 30 s), else returns 202 with the current state |
-| Plan, block | A task can carry a `plan`: blocks in `sequence` or `parallel` (join `all`/`any`/`at_least`, `fail_fast`/`wait_all`). Each block is its own leased execution. See [`docs/BLOCKS.md`](docs/BLOCKS.md) |
-| Sub-block | A checkpointed step inside one execution (`ctx.sub_block`). A retry resumes after the last saved one |
-| Timers | `delay_ms` starts a task (or a block) later. `ctx.sleep(name, duration)` in a handler sleeps durably: the worker is freed, and the handler runs again when the time is up, also after restarts. Both wait as `sleeping`, holding no worker or permit |
-| Child tasks | A handler spawns child tasks at run time (`ctx.spawn`) and waits for them (`ctx.await_all`, `await_any`, `await_at_least`) without holding a worker; spawns are idempotent across crashes, and cancelling the parent cancels its children. See [`docs/BLOCKS.md`](docs/BLOCKS.md#child-tasks-dynamic-fan-out) |
-| Fencing token | The lease token: strictly increasing, never reused. Writes with a stale token get `409 lease_lost` |
+Every workflow has a page with its timeline, event history and logs, and a trace through every service it
+touched ([workflow pages](docs/WORKFLOW_UI.md)):
 
-### Guarantees
-
-- **An accepted task is not lost.** `2xx` on submit, complete, cancel or queue configuration means committed. If
-  PostgreSQL cannot be reached, you get `503` after 10 s; send it again with the same idempotency key.
-- **Tasks run at least once.** If a worker dies after its side effect but before reporting it, the task runs again. Give
-  the systems you call an idempotency key; each sub-block gets a stable one.
-- **A key runs its task once.** Within its TTL, an idempotency key returns its task instead of starting another one,
-  also after the task was removed and after restarts.
-- **A late worker cannot overwrite a newer one.** Every lease has a higher token, and old tokens are refused.
-- **One orchestrator leads at a time.** Others on the same database wait as standbys and take over by themselves
-  when the leader dies (in about 0.25 s) or hangs (after its lease, 5 s by default). A replaced leader can no
-  longer write and exits. Nothing acknowledged is lost (RPO 0). See [failover](docs/FAILOVER.md).
+![Timeline, event history and logs of one workflow](docs/img/workflow-detail.png)
 
 ## Performance
 
-| Test | Result |
+The same workloads against Temporal and Hatchet, each server and its PostgreSQL limited to 2 CPU and 2 GB:
+
+| Workload | Volley | Temporal | Hatchet |
+| --- | --- | --- | --- |
+| Submit | 27,370/s | 397/s | 823/s |
+| Three steps, one caller (p50) | 1.9 ms | 51 ms | 117 ms |
+| Fan-out to 10,000 children | 0.51 s | 94.9 s | 44.7 s |
+| Server memory, peak | 35 to 291 MB | 0.8 to 2.0 GB | 0.2 to 1.4 GB |
+
+How they were measured, the other workloads and the caveats: [comparison](docs/COMPARISON.md). Volley on its
+own: [benchmarks](docs/benchmarks.md), and an [end-to-end test](docs/E2E_MONGO.md) with MongoDB, an HTTP
+API and 1 to 5 workers.
+
+## Documentation
+
+| Topic | |
 | --- | --- |
-| Submits, durable on PostgreSQL | 12,200 per second, p99 9 ms |
-| 20,000 workflows of three blocks, with MongoDB and an HTTP API | 1,961 workflows per second, orchestrator limited to 1 CPU and 1 GB |
-| 5 million queued tasks: submit, restart, drain | orchestrator under 280 MB throughout; restart in 3.4 s |
-
-Each on one machine. Details, limits and how to repeat them: [benchmarks](docs/benchmarks.md) and the
-[MongoDB test](docs/E2E_MONGO.md).
-
-The same workloads against Temporal and Hatchet, with equal CPU and memory for each:
-[comparison](docs/COMPARISON.md).
-
-### Adding workers
-
-The same 20,000 three-block workflows (MongoDB read, HTTP API call, MongoDB write), run three times while
-workers were added: 1, then 3, then 5. The API queue is limited to 300 at once; each worker has 100 slots,
-0.5 CPU and 128 MB. The orchestrator has 1 CPU and 1 GB. Every order was correct and saved exactly once.
-
-| Workers (API slots) | Time | Workflows/s | End to end p50 / p99 | Orchestrator peak CPU / memory | Each worker, peak CPU |
-| ---: | ---: | ---: | --- | --- | --- |
-| 1 (100) | 25.5 s | 786 | 10.4 / 20.0 s | 0.60 of 1 CPU / 266 MB | 0.50 of 0.5 (full) |
-| 3 (300) | 9.4 s | 2,127 | 2.7 / 4.6 s | 0.82 of 1 CPU / 381 MB | 0.49 of 0.5 |
-| 5 (500) | 8.9 s | 2,239 | 0.7 / 1.75 s | 0.91 of 1 CPU / 426 MB | 0.34 of 0.5 |
-
-One worker is the bottleneck: its CPU is full and blocks wait 20 s for it. Three workers fill the API's
-limit of 300, and the orchestrator shares the blocks out evenly (6,714 / 6,660 / 6,626). With five, the
-limit decides how fast work goes, and workers have spare CPU, but blocks wait less, so each workflow
-finishes sooner. Memory per worker stays near 50 MB.
-
-![Dashboard over the three runs: workers up 1, 3, 5; blocks per worker; CPU and memory against limits](docs/img/e2e-mongo-workers.png)
-
-## API
-
-HTTP and JSON, version 1.
-
-| Method and path | Purpose |
-| --- | --- |
-| `PUT /v1/queues/{name}` | Create or update a queue's limits |
-| `PUT /v1/resources/{name}` | Create or update a [rate-limited resource](#rate-limits); `GET` reads it |
-| `POST /v1/resources/{name}/acquire` | Wait up to `wait_ms` for permission to call the resource once |
-| `GET /v1/queues` | Queue stats |
-| `POST /v1/queues/{name}/pause`, `/drain`, `/resume` | Stop handing out tasks, refuse new ones, or both; resume. Needs `actor` (or `X-Actor`), takes `reason`. See [queue controls](docs/QUEUE_CONTROLS.md) |
-| `GET /v1/audit` | Operator actions on queues, newest first (`queue`, `limit`, `before`) |
-| `POST /v1/tasks` | Submit (`queue`, `payload`, optional `concurrency_key`, `idempotency_key`, `idempotency_ttl_ms`, `priority`, `max_attempts`, `start_deadline_ms`, `delay_ms`, `timeout_ms`, `max_duration_ms`, `wait_ms`, `plan`, `on_failure`, `retry`, see [retry policies](docs/RETRY_POLICY.md)) |
-| `POST /v1/tasks:batch` | Submit up to 1,000 tasks (`{"tasks": [...]}`), with a result per task. See [batch, outbox and Kafka](docs/OUTBOX.md) |
-| `GET /v1/tasks/{id}` | Task status and result |
-| `POST /v1/tasks/{id}/cancel` | Cancel |
-| `GET /v1/queues/{name}/failed` | Tasks that failed for good, with what they were submitted with (`since_ms`, `until_ms`, `error`, `replayed`, `limit`, `after`). See [dead letters](docs/DEAD_LETTERS.md) |
-| `POST /v1/tasks/{id}/replay` | Run a failed task again as a new task |
-| `POST /v1/queues/{name}/failed:replay` | Replay the failed tasks matching a filter; `"dry_run": true` only lists them |
-| `GET /v1/tasks/{id}/lineage` | The task it was replayed from, and its replays |
-| `POST /v1/workers/poll` | Long-poll for up to `max_tasks` (credits) tasks |
-| `POST /v1/tasks/{id}/heartbeat` | Extend a lease; returns `cancel_requested` |
-| `POST /v1/tasks/{id}/checkpoint` | Save a completed sub-block (`lease_token`, `name`, `output`); answers after commit |
-| `POST /v1/tasks/{id}/sleep` | Sleep durably (`lease_token`, `name`, `duration_ms`); ends the lease, answers after commit |
-| `POST /v1/tasks/{id}/spawn` | Start child tasks (`lease_token`, `group`, `start`, `children`, `on_parent_close`); idempotent by number, answers after commit |
-| `POST /v1/tasks/{id}/await` | Wait for a group of children (`lease_token`, `group`, `join`, `on_failure`); returns the group, or ends the lease until its join is decided |
-| `GET /v1/tasks/{id}/children` | The children of one group, in spawn order (`group`, `start`, `limit`) |
-| `POST /v1/tasks/{id}/complete` | Report `{"status":"success","result":...}` or `{"status":"failure","error":...,"retryable":bool}` |
-| `GET /metrics`, `GET /healthz`, `GET /readyz` | Prometheus metrics, liveness, and whether this orchestrator leads (`200`) or is a standby (`503`) |
-
-A `traceparent` header is continued, so one trace covers submit, queue, execution and completion.
-
-## Configuration
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `DATABASE_URL` | unset | PostgreSQL 14 or later. Without it everything is in memory and lost on restart |
-| `API_TOKEN` | unset (open) | If set, every `/v1` request must send `Authorization: Bearer <token>` |
-| `BIND_ADDR` | `0.0.0.0:8080` | Address to listen on |
-| `RETENTION_SECS` | 300 | How long finished tasks are kept in full. Their idempotency keys last longer: see below |
-| `HOT_TASKS_PER_QUEUE` | 10000 | Waiting tasks held in memory per queue; the rest wait in PostgreSQL. See [large backlogs](docs/PAGING.md) |
-| `MAX_TASKS_IN_MEMORY` | 1000000 | Unfinished tasks held in memory at most. Beyond it new work waits in PostgreSQL, or gets `429` without it |
-| `MAX_FINISHED_IN_MEMORY` | 100000 | Finished tasks kept in memory at most, besides `RETENTION_SECS` |
-| `DEAD_LETTER_RETENTION_SECS` | 604800 (7 days) | How long failed tasks stay listable and replayable |
-| `DEFAULT_MAX_RUNNING` | 100 | Limit of queues that were not configured |
-| `DATABASE_POOL_SIZE` | 8 | Database connections |
-| `STORE_WRITE_TIMEOUT_MS` | 30000 | Longest one statement of a store write may take; a stuck write then fails and is retried |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Where to send traces and logs |
-| `LEADER_LEASE_MS` | 5000 | With standbys: how long a hung leader keeps leadership. See [failover](docs/FAILOVER.md) |
-| `NODE_ID` | host name and process id | Name of this orchestrator in logs and in the database |
-| `EXIT_WHEN_REPLACED` | `true` | A leader that was replaced exits with code 3, to be restarted as a standby |
-
-Clients take `ORCH_URL`; with standbys, list all addresses separated by commas
-(`http://orch-a:8080,http://orch-b:8080`), and the SDKs follow the leader.
-
-Migrations run on start.
-
-### Rate limits
-
-A downstream system that allows only so many requests per second is protected with a token
-bucket: `rate_per_sec` on average, at most `burst` (default 1) at once. While callers are
-waiting for tokens, up to 10 more can build up, so that late wake-ups do not lower the rate.
-
-- For one queue, set `"rate_limit": {"rate_per_sec": 50}` in its configuration. It limits
-  task starts, retries included.
-- A queue update that leaves out `rate_limit` or `resource` keeps the current value, so that
-  workers that configure their queue do not remove a limit. Send `null` to remove one.
-- For a system that several queues call, create a resource and name it in each queue:
-
-```sh
-curl -X PUT localhost:8080/v1/resources/stripe -H 'content-type: application/json' \
-  -d '{"rate_per_sec": 100, "burst": 10, "mode": "per_call"}'
-curl -X PUT localhost:8080/v1/queues/payments -H 'content-type: application/json' \
-  -d '{"resource": "stripe"}'
-```
-
-| `mode` | A token is taken | Use it when |
-| --- | --- | --- |
-| `task_start` (default) | when a task is handed to a worker | each task makes one call, right away |
-| `per_call` | when the handler asks: `ctx.acquire("stripe").await?` | a task waits before calling, or calls more than once |
-
-Limits and modes change without a restart and are persisted; the buckets themselves are not.
-With `per_call`, only calls that ask first are limited, and a waiting task keeps its worker
-slot. `ctx.acquire` is in the Rust SDK; other clients use the `acquire` endpoint.
-
-### Idempotency keys
-
-A finished task is kept in full for `RETENTION_SECS`. After that only a small record of its idempotency key stays:
-its id, final state, attempts and times. Submitting the key again returns that record with `"archived": true`
-and `"created": false`; nothing runs again. The result, error and blocks are gone, so store what you need from them
-yourself.
-
-- **How long:** the queue's `idempotency_ttl_ms` (default 7 days, at most 400), counted from when the task finished.
-  A submit can set its own `idempotency_ttl_ms`. With `0` the key only lasts as long as the task.
-- **SDK keys:** without a key of yours, the SDKs send a random one so that retried submits are safe, with
-  `idempotency_ttl_ms: 0`. Those cost nothing extra.
-- **Speed:** a key the orchestrator no longer holds in memory is looked up in PostgreSQL before the task is created.
-  Lookups of concurrent submits share one query. With 8 clients this adds about 0.3 ms to a submit (1.6 ms instead of
-  1.3 ms at the median).
-- **Expiry:** expired records are deleted every minute. Past its TTL a key starts a new task.
-- **Use one TTL per key.** A key submitted with different TTLs may return an older task.
-
-## Security
-
-- Set `API_TOKEN` to a long random value, for example from `openssl rand -hex 32`. Without it anyone who can
-  reach the port can submit, read and cancel tasks. In the SDK use `Client::new(url)?.with_token(token)?`, or
-  `Client::from_env(url)?` to read `API_TOKEN`. There is one token for everything, no users or roles.
-- The server speaks plain HTTP. Put a TLS proxy in front of it when traffic leaves a trusted network.
-- `/healthz` and `/metrics` need no token. Metrics contain queue names, no payloads.
-- Payloads, results and errors are stored unencrypted in PostgreSQL, and task errors go to the logs.
-- The compose stack is for local use: default passwords, Grafana without login, ports on 127.0.0.1 only.
+| [How Volley works](docs/CONCEPTS.md) | Queues, limits, leases, guarantees, idempotency keys |
+| [Configuration](docs/CONFIGURATION.md) | Environment variables, security |
+| [HTTP API](docs/API.md) | Every endpoint |
+| [Blocks and workflows](docs/BLOCKS.md) | Plans, sub-blocks, timers, `on_failure`, child tasks |
+| [Retry policies](docs/RETRY_POLICY.md) | Waits, attempts, errors that are never retried |
+| [Rate limits](docs/RATE_LIMITS.md) | Protecting a downstream API, per queue or shared |
+| [Queue controls](docs/QUEUE_CONTROLS.md) | Pause, drain, resume, audit |
+| [Dead letters](docs/DEAD_LETTERS.md) | Listing and replaying failed tasks |
+| [Batch, outbox and Kafka](docs/OUTBOX.md) | Submitting many tasks, or from your own transactions |
+| [Large backlogs](docs/PAGING.md) | Millions of waiting tasks |
+| [Failover](docs/FAILOVER.md) | Standbys and leader election |
+| [Workflow pages](docs/WORKFLOW_UI.md) | Dashboards, timelines, traces |
 
 ## Limits today
 
-- One active orchestrator per database (plus standbys): no sharding yet.
-- Waiting work beyond each queue's window stays in PostgreSQL, but running work is held in memory: plan about
-  2 KB per running task. Without PostgreSQL, submits beyond `MAX_TASKS_IN_MEMORY` get `429`.
-- The Java, Python and Go SDKs are installed from this repository, not from Maven Central or PyPI yet.
-- Child tasks are in the Rust SDK only so far; other languages can use the [HTTP API](#api).
+- One active server per database (plus standbys): no sharding yet.
+- Running work is held in memory: plan about 2 KB per running task. Waiting work beyond each queue's window
+  stays in PostgreSQL.
+- Child tasks are in the Rust SDK only so far; other languages can use the [HTTP API](docs/API.md).
 - Before 1.0: the API may still change.
 
 Next steps are in the [development plan](docs/DEVELOPMENT_PLAN.md).
 
-## Development
+## Contributing
 
-```sh
-cargo test --workspace    # tests that need PostgreSQL are skipped without DATABASE_URL
-DATABASE_URL=postgres://volley:volley@localhost:5432/volley cargo test --workspace
-cargo clippy --workspace --all-targets
-```
-
-| Path | What |
-| --- | --- |
-| `crates/volley-core` | Scheduler and domain types, without I/O |
-| `crates/volley-store` | PostgreSQL storage and migrations |
-| `crates/volley-server` | HTTP API, metrics, the `volley-server` binary |
-| `crates/volley-sdk` | Rust client and worker |
-| `sdks/` | Java, Python and Go SDKs and the test they share |
-| `crates/volley-telemetry` | Logging and OpenTelemetry setup |
-| `crates/volley-bench` | Load generator |
-| `crates/demo-client`, `crates/mongo-demo` | Example clients |
-| `deploy/`, `scripts/` | Compose stack; dashboard generators and tests |
-
-More: [blocks and sub-blocks](docs/BLOCKS.md), [workflow pages](docs/WORKFLOW_UI.md),
-[MongoDB test](docs/E2E_MONGO.md), [benchmarks](docs/benchmarks.md).
+How to build, test and send a change: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
@@ -408,3 +158,4 @@ Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at 
 
 Unless you say otherwise, any contribution you submit for inclusion is licensed the same way,
 without any additional terms. See [CONTRIBUTING.md](CONTRIBUTING.md).
+

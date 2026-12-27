@@ -3,6 +3,12 @@ name = "volley-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Scheduler and task types shared by the Volley server and its Rust SDK"
+readme = "README.md"
+keywords = ["orchestrator", "workflow", "task-queue", "scheduler"]
+categories = ["asynchronous"]
 
 [dependencies]
 serde = { version = "1.0.230", features = ["derive"] }

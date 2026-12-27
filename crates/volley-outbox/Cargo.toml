@@ -4,6 +4,7 @@ description = "Transactional enqueue for Volley: an outbox table and the relay t
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 rust-version.workspace = true
 
 [features]
@@ -21,14 +22,14 @@ sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "r
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "time", "signal"] }
 tracing = "0.1.45"
-volley-sdk = { version = "0.5.0", path = "../volley-sdk" }
-volley-telemetry = { version = "0.5.0", path = "../volley-telemetry" }
+volley-sdk = { version = "0.5.1", path = "../volley-sdk" }
+volley-telemetry = { version = "0.5.1", path = "../volley-telemetry" }
 
 [dev-dependencies]
 uuid = { version = "1.26.1", features = ["v4"] }
-volley-core = { version = "0.5.0", path = "../volley-core" }
-volley-server = { version = "0.5.0", path = "../volley-server" }
-volley-store = { version = "0.5.0", path = "../volley-store" }
+volley-core = { version = "0.5.1", path = "../volley-core" }
+volley-server = { version = "0.5.1", path = "../volley-server" }
+volley-store = { version = "0.5.1", path = "../volley-store" }
 axum = "0.8.9"
 
 [lints]

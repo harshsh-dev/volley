@@ -1,7 +1,7 @@
 # SDKs
 
 The [Java](java), [Python](python) and [Go](go) SDKs work the same way. The Rust one is in
-[`crates/volley-sdk`](../crates/volley-sdk).
+[`crates/volley-sdk`](../crates/volley-sdk/README.md).
 
 | In a handler | Java | Python | Go |
 | --- | --- | --- | --- |
@@ -71,7 +71,7 @@ skip themselves.
 
 ```sh
 cd sdks
-(cd java && mvn test)
+(cd java && ./gradlew test)
 (cd go && go test -race ./...)
 (cd python && PYTHONPATH=. python3 tests/test_sdk.py)
 

@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "demo-client"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "rand 0.10.5",
  "serde_json",
@@ -1321,7 +1321,7 @@ dependencies = [
 
 [[package]]
 name = "mongo-demo"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "axum",
  "futures",
@@ -3207,7 +3207,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "volley-bench"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "serde_json",
  "tokio",
@@ -3216,7 +3216,7 @@ dependencies = [
 
 [[package]]
 name = "volley-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "proptest",
  "serde",
@@ -3227,7 +3227,7 @@ dependencies = [
 
 [[package]]
 name = "volley-outbox"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "axum",
  "rdkafka",
@@ -3246,7 +3246,7 @@ dependencies = [
 
 [[package]]
 name = "volley-sdk"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "opentelemetry",
  "reqwest",
@@ -3262,7 +3262,7 @@ dependencies = [
 
 [[package]]
 name = "volley-server"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "axum",
  "mimalloc",
@@ -3286,7 +3286,7 @@ dependencies = [
 
 [[package]]
 name = "volley-store"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "serde_json",
  "sqlx",
@@ -3299,7 +3299,7 @@ dependencies = [
 
 [[package]]
 name = "volley-telemetry"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "opentelemetry",
  "opentelemetry-appender-tracing",

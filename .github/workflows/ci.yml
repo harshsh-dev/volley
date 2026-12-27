@@ -156,8 +156,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-          cache: maven
-          cache-dependency-path: sdks/java/pom.xml
+          cache: gradle
+      # The wrapper jar runs on the runner; make sure it is Gradle's own.
+      - uses: gradle/actions/wrapper-validation@v6
       - uses: actions/setup-go@v7
         with:
           go-version: "1.22"
@@ -203,7 +204,50 @@ jobs:
         if: ${{ !cancelled() && steps.server.outcome == 'success' }}
         working-directory: sdks/java
         run: |
-          mvn -B -q test dependency:build-classpath -Dmdep.outputFile=target/classpath.txt
-          CP="target/classes:target/test-classes:$(cat target/classpath.txt)"
+          ./gradlew --no-daemon -q test writeClasspath
+          CP="$(cat build/classpath.txt)"
           java -cp "$CP" io.github.harshshdev.volley.Hello
           python3 ../conformance/crash.py java -cp "$CP" io.github.harshshdev.volley.ConformanceWorker
+
+  packages:
+    name: Packages
+    # Builds what the release publishes, so that a broken package shows up before a tag.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: packages-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: packages-${{ runner.os }}-
+      - name: Versions match
+        run: scripts/check_versions.sh
+      - name: Rust crates
+        run: cargo publish --dry-run --locked -p volley-core -p volley-sdk
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Python package
+        working-directory: sdks/python
+        run: |
+          python -m pip install --quiet build twine
+          python -m build
+          twine check --strict dist/*
+          python -m zipfile -l dist/*.whl | grep -q 'licenses/LICENSE-MIT'
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - uses: gradle/actions/wrapper-validation@v6
+      - name: Java package
+        working-directory: sdks/java
+        run: ./gradlew --no-daemon -q publishToMavenLocal

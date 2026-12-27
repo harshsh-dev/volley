@@ -16,6 +16,10 @@ An *activity* is a block of a workflow. A task without blocks is a workflow with
 **In Jaeger**, search for service `volley` with the attribute `workflow.id=<id>`. The button *Find
 this workflow ID in Jaeger* does this. Jaeger's own lookup box only takes trace ids; the pages link those too.
 
+A trace runs through every service the workflow touched. Here `charge` and `reserve-stock` run in parallel:
+
+![Trace of an order workflow in Jaeger](img/trace.png)
+
 ## How it works
 
 Services send their logs through the OpenTelemetry collector to Loki, which keeps them for 72 hours. That is

@@ -1,13 +1,20 @@
 # Java SDK
 
-Java 17 or newer. Its only dependency is Jackson. It is not on Maven Central yet, so install it from a
-clone of tag `v0.5.0` with `cd sdks/java && mvn install`, then:
+Java 17 or newer. Its only dependency is Jackson. It is on Maven Central; with Gradle:
+
+```kotlin
+dependencies {
+    implementation("io.github.harshsh-dev:volley-sdk:0.5.1")
+}
+```
+
+With Maven:
 
 ```xml
 <dependency>
   <groupId>io.github.harshsh-dev</groupId>
-  <artifactId>volley</artifactId>
-  <version>0.5.0</version>
+  <artifactId>volley-sdk</artifactId>
+  <version>0.5.1</version>
 </dependency>
 ```
 
@@ -28,6 +35,15 @@ Price price = task.result("price", Price.class);
 
 A complete program is in [`Hello.java`](src/test/java/io/github/harshshdev/volley/Hello.java).
 [What all SDKs have in common](../README.md)
+
+## Building it
+
+The SDK builds with Gradle; the wrapper downloads the right version. Tests need a server at `ORCH_URL`
+and skip themselves without one.
+
+```sh
+./gradlew test
+```
 
 ## Coming from Temporal
 

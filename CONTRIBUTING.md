@@ -42,6 +42,23 @@ No tool can tell who wrote a text. The check only looks for specific answers. A 
 finds a description that doesn't match the change, or that the author can't explain, will ask
 for it to be rewritten.
 
+Maintainers publish releases as described in [docs/RELEASING.md](docs/RELEASING.md).
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `crates/volley-core` | Scheduler and domain types, without I/O |
+| `crates/volley-store` | PostgreSQL storage and migrations |
+| `crates/volley-server` | HTTP API, metrics, the `volley-server` binary |
+| `crates/volley-sdk` | Rust client and worker |
+| `sdks/` | Java, Python and Go SDKs and the test they share |
+| `crates/volley-telemetry` | Logging and OpenTelemetry setup |
+| `crates/volley-outbox` | Outbox relay and Kafka bridge |
+| `crates/volley-bench`, `bench/compare` | Load generator; the comparison with Temporal and Hatchet |
+| `crates/demo-client`, `crates/mongo-demo` | Example clients |
+| `deploy/`, `scripts/` | Compose stack; dashboard generators and tests |
+
 ## Testing
 
 Every change comes with tests that would fail without it. Before you push, run:
