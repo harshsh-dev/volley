@@ -10,7 +10,7 @@ The GitHub release, with its notes, is written by hand.
 | Python | PyPI | `lightkeel-sdk` (imported as `lightkeel`) |
 | Java | Maven Central | `io.github.lightkeel:lightkeel-sdk` |
 | Go | none: Go fetches the tag | `github.com/lightkeel/lightkeel/sdks/go` |
-| Server | Docker Hub | `lightkeel/lightkeel`, tagged `0.6.0`, `0.6` and `latest`, for amd64 and arm64 |
+| Server | Docker Hub | `harshshdev/lightkeel`, tagged `0.6.0`, `0.6` and `latest`, for amd64 and arm64 |
 
 ## A release
 
@@ -81,14 +81,14 @@ search on central.sonatype.com can lag behind by a while longer.
 The image job runs in its own environment, `docker`, because it can also be started by hand (Actions,
 Docker image, Run workflow, with a tag such as `v0.6.0`) to publish a release that came out before it.
 
-1. Sign up at hub.docker.com for a free personal account with the username `lightkeel`. Users and
-   organizations share one namespace, so it publishes as `lightkeel/lightkeel` without the paid plan
-   that an organization needs. Create the public repository `lightkeel` in it.
+The image is `harshshdev/lightkeel`, in a free personal account: a Docker Hub organization, which would
+give `lightkeel/lightkeel`, needs a paid plan.
+
+1. In the Docker Hub account, create the public repository `lightkeel`.
 2. Under the account's settings, Personal access tokens, create one with Read & Write access.
 3. Create the environment `docker`, limited to the branch `main` and tags matching `v*`. Add the secrets
-   `DOCKERHUB_USERNAME` (`lightkeel`) and `DOCKERHUB_TOKEN` (the token).
-
-To publish under another name, set the environment variable `DOCKERHUB_IMAGE`, such as `you/lightkeel`.
+   `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (the token), and the variable `DOCKERHUB_IMAGE`
+   (`harshshdev/lightkeel`), which names the image the workflow pushes.
 `make image` builds the same image locally.
 
 ## Trying the packages without publishing
