@@ -11,7 +11,7 @@ use std::future::Future;
 
 use lightkeel_core::{
     AuditEntry, Change, DeadLetter, GraphRecord, KeyRecord, PageRequest, PagedCount, QueueConfig,
-    ResourceConfig, Stored, TaskId, TaskRecord,
+    ResourceConfig, Schedule, Stored, TaskId, TaskRecord,
 };
 
 pub use election::{Leader, Standby};
@@ -82,6 +82,7 @@ pub struct DeadLetterEntry {
 pub struct Snapshot {
     pub queues: Vec<(String, QueueConfig)>,
     pub resources: Vec<(String, ResourceConfig)>,
+    pub schedules: Vec<(String, Schedule)>,
     pub tasks: Vec<TaskRecord>,
     pub graphs: Vec<GraphRecord>,
     /// With [`Store::load_paged`]: waiting tasks left in the store, by queue and priority.
@@ -246,6 +247,8 @@ pub fn coalesce(changes: Vec<Change>) -> Vec<Change> {
     use std::collections::HashMap;
     let mut queues: HashMap<String, QueueConfig> = HashMap::new();
     let mut resources: HashMap<String, ResourceConfig> = HashMap::new();
+    // A schedule's last change wins; `None` deletes it.
+    let mut schedules: HashMap<String, Option<Box<Schedule>>> = HashMap::new();
     let mut tasks: HashMap<uuid::Uuid, Option<Box<TaskRecord>>> = HashMap::new();
     let mut graphs: HashMap<uuid::Uuid, Option<Box<GraphRecord>>> = HashMap::new();
     let mut keys: HashMap<(String, String, bool), Box<KeyRecord>> = HashMap::new();
@@ -259,6 +262,12 @@ pub fn coalesce(changes: Vec<Change>) -> Vec<Change> {
             }
             Change::UpsertResource { name, config } => {
                 resources.insert(name, config);
+            }
+            Change::UpsertSchedule { name, schedule } => {
+                schedules.insert(name, Some(schedule));
+            }
+            Change::DeleteSchedule(name) => {
+                schedules.insert(name, None);
             }
             Change::UpsertTask(r) => {
                 if !tasks.contains_key(&r.id) {
@@ -305,6 +314,10 @@ pub fn coalesce(changes: Vec<Change>) -> Vec<Change> {
             .into_iter()
             .map(|(name, config)| Change::UpsertResource { name, config }),
     );
+    out.extend(schedules.into_iter().map(|(name, s)| match s {
+        Some(schedule) => Change::UpsertSchedule { name, schedule },
+        None => Change::DeleteSchedule(name),
+    }));
     let mut upserts = Vec::new();
     for id in graph_order {
         match graphs.remove(&id) {

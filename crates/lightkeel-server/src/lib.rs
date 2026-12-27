@@ -6,4 +6,5 @@ pub mod api;
 pub mod dead;
 pub mod history;
 pub mod metrics;
+pub mod schedule;
 pub mod state;

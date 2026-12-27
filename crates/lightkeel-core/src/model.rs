@@ -826,6 +826,12 @@ pub enum Change {
         name: String,
         config: ResourceConfig,
     },
+    /// A schedule was set, or ran. Comes in the same batch as the tasks its runs submitted.
+    UpsertSchedule {
+        name: String,
+        schedule: Box<crate::schedule::Schedule>,
+    },
+    DeleteSchedule(String),
     UpsertTask(Box<TaskRecord>),
     DeleteTask(TaskId),
     UpsertGraph(Box<GraphRecord>),

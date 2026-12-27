@@ -3,7 +3,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use lightkeel_core::{
-    LeasedTask, Outcome, QueueConfig, QueueStats, ResourceConfig, SubmitRequest, TaskId, TaskView,
+    LeasedTask, Outcome, QueueConfig, QueueStats, ResourceConfig, ScheduleConfig, ScheduleView,
+    SubmitRequest, TaskId, TaskView,
 };
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{RequestBuilder, StatusCode};
@@ -285,6 +286,38 @@ impl Client {
             .http
             .put(self.url(&format!("/v1/resources/{name}")))
             .json(config);
+        Ok(self.send(req).await?.1)
+    }
+
+    /// Creates or replaces a schedule: its task is submitted whenever the cron expression
+    /// comes due. Either way it counts from now.
+    pub async fn put_schedule(
+        &self,
+        name: &str,
+        config: &ScheduleConfig,
+    ) -> Result<ScheduleView, ClientError> {
+        let req = self
+            .http
+            .put(self.url(&format!("/v1/schedules/{name}")))
+            .json(config);
+        Ok(self.send(req).await?.1)
+    }
+
+    /// A schedule, with when it last ran and runs next.
+    pub async fn schedule(&self, name: &str) -> Result<ScheduleView, ClientError> {
+        let req = self.http.get(self.url(&format!("/v1/schedules/{name}")));
+        Ok(self.send(req).await?.1)
+    }
+
+    /// Every schedule, by name.
+    pub async fn schedules(&self) -> Result<Vec<ScheduleView>, ClientError> {
+        let req = self.http.get(self.url("/v1/schedules"));
+        Ok(self.send(req).await?.1)
+    }
+
+    /// Deletes a schedule and returns it as it was. Runs it started go on.
+    pub async fn delete_schedule(&self, name: &str) -> Result<ScheduleView, ClientError> {
+        let req = self.http.delete(self.url(&format!("/v1/schedules/{name}")));
         Ok(self.send(req).await?.1)
     }
 

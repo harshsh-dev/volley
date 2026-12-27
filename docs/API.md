@@ -7,6 +7,8 @@ HTTP and JSON, version 1.
 | `PUT /v1/queues/{name}` | Create or update a queue's limits |
 | `PUT /v1/resources/{name}` | Create or update a [rate-limited resource](RATE_LIMITS.md); `GET` reads it |
 | `POST /v1/resources/{name}/acquire` | Wait up to `wait_ms` for permission to call the resource once |
+| `PUT /v1/schedules/{name}` | Create or replace a [schedule](SCHEDULES.md) (`cron`, `time_zone`, `task`, `catch_up`, `overlap`, `key`, `paused`); `GET` reads it, `DELETE` removes it |
+| `GET /v1/schedules` | Every schedule, with its last and next run |
 | `GET /v1/queues` | Queue stats |
 | `POST /v1/queues/{name}/pause`, `/drain`, `/resume` | Stop handing out tasks, refuse new ones, or both; resume. Needs `actor` (or `X-Actor`), takes `reason`. See [queue controls](QUEUE_CONTROLS.md) |
 | `GET /v1/audit` | Operator actions on queues, newest first (`queue`, `limit`, `before`) |

@@ -157,6 +157,17 @@ panels += [
     ], 16, y, w=8, unit="reqps", desc="Each is a durable write; a retried block resumes after its last checkpoint"),
 ]
 y += 8
+panels.append(row("Schedules", y)); y += 1
+panels += [
+    ts("Schedule runs per minute by outcome", [
+        ('sum by (outcome) (increase(lightkeel_schedule_runs_total[1m]))', "{{outcome}}"),
+    ], 0, y, stack=True,
+       desc="Runs that came due: started, duplicate (already started), skipped_overlap, missed (late, skipped by catch_up), paused, refused"),
+    ts("Schedule runs started per hour by schedule", [
+        ('sum by (schedule) (increase(lightkeel_schedule_runs_total{outcome="started"}[1h]))', "{{schedule}}"),
+    ], 12, y, desc="Each run is an ordinary task on its queue"),
+]
+y += 8
 panels.append(ts("Tasks held in orchestrator memory", [("lightkeel_tasks_in_memory", "tasks")], 0, y, w=24, h=6,
                  desc="Includes finished tasks within retention"))
 
