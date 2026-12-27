@@ -1,0 +1,126 @@
+{
+  "clients": 64,
+  "crash": {
+    "error": "not drained in time",
+    "executions": 19999,
+    "executions_before_kill": 10001,
+    "killed_after_s": 38.893250292,
+    "longest_pause_s": 30.453363,
+    "never_ran": 1,
+    "resources": {
+      "db": {
+        "cpu_mean": 0.25520073529411763,
+        "cpu_peak": 2.1319999999999997,
+        "mem_peak_mb": 2023.424
+      },
+      "server": {
+        "cpu_mean": 0.1176507352941177,
+        "cpu_peak": 1.4478,
+        "mem_peak_mb": 1078.272
+      }
+    },
+    "submit_errors": 0,
+    "submitted": 20000
+  },
+  "date": "2026-12-26T19:10:03Z",
+  "drain": {
+    "executions": 100000,
+    "per_second": 383.19035030289393,
+    "resources": {
+      "db": {
+        "cpu_mean": 1.96443670886076,
+        "cpu_peak": 2.2229,
+        "mem_peak_mb": 1816.576
+      },
+      "server": {
+        "cpu_mean": 1.6645443037974688,
+        "cpu_peak": 2.1084,
+        "mem_peak_mb": 1394.688
+      }
+    },
+    "seconds": 260.966905667,
+    "twice": 0,
+    "units": 100000
+  },
+  "fanout": {
+    "children": 10000,
+    "children_run": 10000,
+    "resources": {
+      "db": {
+        "cpu_mean": 1.1017538461538463,
+        "cpu_peak": 2.1135,
+        "mem_peak_mb": 2022.4
+      },
+      "server": {
+        "cpu_mean": 0.5866692307692307,
+        "cpu_peak": 1.0328,
+        "mem_peak_mb": 1179.648
+      }
+    },
+    "seconds": 44.666355208,
+    "twice": 0
+  },
+  "slots": 1000,
+  "submit": {
+    "errors": 0,
+    "latency_ms": {
+      "max": 13341.658,
+      "p50": 6.145,
+      "p95": 204.455,
+      "p99": 573.667
+    },
+    "per_second": 822.91591221993,
+    "resources": {
+      "db": {
+        "cpu_mean": 1.789754054054054,
+        "cpu_peak": 2.0843000000000003,
+        "mem_peak_mb": 1253.376
+      },
+      "server": {
+        "cpu_mean": 1.0692999999999997,
+        "cpu_peak": 1.4594,
+        "mem_peak_mb": 194.6
+      }
+    },
+    "seconds": 121.51909875,
+    "units": 100000
+  },
+  "system": "hatchet",
+  "workflow": {
+    "callers": 200,
+    "errors": 0,
+    "latency_ms": {
+      "max": 13776.099,
+      "p50": 6323.036,
+      "p95": 9508.951,
+      "p99": 11873.599
+    },
+    "one_caller_last_step_ran_ms": {
+      "max": 364.898,
+      "p50": 84.912,
+      "p95": 182.982,
+      "p99": 299.429
+    },
+    "one_caller_latency_ms": {
+      "max": 1095.725,
+      "p50": 117.368,
+      "p95": 257.638,
+      "p99": 500.593
+    },
+    "per_second": 29.77030307364822,
+    "resources": {
+      "db": {
+        "cpu_mean": 2.024423423423423,
+        "cpu_peak": 2.1429,
+        "mem_peak_mb": 2046.976
+      },
+      "server": {
+        "cpu_mean": 0.7834756756756757,
+        "cpu_peak": 1.2990000000000002,
+        "mem_peak_mb": 1144.832
+      }
+    },
+    "seconds": 335.905213167,
+    "workflows": 10000
+  }
+}
