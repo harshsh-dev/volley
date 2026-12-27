@@ -7,7 +7,9 @@
 Durable task queues and workflows for your services: one Rust server on PostgreSQL. Fast, light on memory,
 and a task it has accepted survives crashes.
 
-![Overview dashboard: running tasks held at the limit of 500 while the rest wait](docs/img/overview.png)
+![Tasks accepted per second, peaking at 62.9K, with the server and PostgreSQL each limited to 2 CPU and 2 GB](docs/img/bench-submit-60k.png)
+
+<sub>Durable submits in batches of 1,000, with the server and its PostgreSQL each limited to 2 CPU and 2 GB: 58,848 tasks/s sustained over 75 s. [Setup and every run](docs/benchmarks.md).</sub>
 
 - **Limits that hold.** At most N tasks of a queue run at once, per key in arrival order, with rate limits toward the APIs you call.
 - **Workflows.** Steps in sequence or in parallel, fan-out to thousands of children, and [`on_failure`](docs/BLOCKS.md#when-a-task-fails-on_failure) cleanup. A retry resumes after the last completed step.
@@ -57,7 +59,17 @@ The SDKs work the same way in every language ([guide](sdks/README.md)). Anything
 
 ## Performance
 
-Against Temporal and Hatchet, with each server and its PostgreSQL limited to 2 CPU and 2 GB:
+With the server and its PostgreSQL each limited to **2 CPU and 2 GB**, every write durable:
+
+| 100,000 tasks | Lightkeel |
+| --- | --- |
+| Submit, one task per request (64 clients) | 26,115/s |
+| Submit in batches of 1,000 (4 clients) | 89,689/s, and 58,848/s sustained over 75 s |
+| Drain (4 workers x 500 slots) | 24,741/s |
+| Submit and drain at the same time | 19,458/s in, 9,371/s done |
+| Server memory, peak | 288 MiB with 4.4 million tasks waiting |
+
+Against Temporal and Hatchet, under the same limits:
 
 | Workload | Lightkeel | Temporal | Hatchet |
 | --- | --- | --- | --- |
