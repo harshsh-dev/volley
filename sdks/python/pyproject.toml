@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 # Installed as lightkeel-sdk, imported as lightkeel.
 name = "lightkeel-sdk"
-version = "0.6.0"
+version = "0.7.0"
 description = "Client and worker for Lightkeel, a task orchestrator"
 readme = "README.md"
 requires-python = ">=3.9"

@@ -48,16 +48,21 @@ async fn in_memory() -> (Arc<AppState>, String) {
 
 /// Restores state from the store as the binary does, schedules included.
 async fn on_postgres(url: &str) -> (Arc<AppState>, String) {
-    on_postgres_paged(url, 0).await
+    on_postgres_with(url, 0, Duration::from_secs(60)).await
 }
 
-/// Like `on_postgres`, holding at most `hot` waiting tasks per queue in memory (0: all).
 async fn on_postgres_paged(url: &str, hot: usize) -> (Arc<AppState>, String) {
+    on_postgres_with(url, hot, Duration::from_secs(60)).await
+}
+
+/// Holds at most `hot` waiting tasks per queue in memory (0: all), and finished tasks for
+/// `retention`.
+async fn on_postgres_with(url: &str, hot: usize, retention: Duration) -> (Arc<AppState>, String) {
     let store = PgStore::connect(url, 4).await.unwrap();
     let snap = store.load().await.unwrap();
     let mut sched = Scheduler::restore(
         QueueConfig::default(),
-        Duration::from_secs(60),
+        retention,
         snap.queues,
         snap.tasks,
         snap.graphs,
@@ -249,6 +254,80 @@ fn utc(ms: u64) -> String {
     jiff::Timestamp::from_millisecond(i64::try_from(ms).unwrap())
         .unwrap()
         .to_string()
+}
+
+const DAY: u64 = 24 * HOUR;
+
+/// A schedule at 01:00 and 02:00 UTC whose key holds only the date: both runs of a day share
+/// it. Returns the time it counts from and the next 01:00 after it.
+async fn twice_a_day(base: &str, overlap: &str) -> u64 {
+    let from = set(
+        base,
+        "s",
+        json!({
+            "cron": "0 1,2 * * *", "key": "{name}-{date}", "overlap": overlap,
+            "task": {"queue": "reports"}
+        }),
+    )
+    .await;
+    (from / DAY + 1) * DAY + HOUR
+}
+
+#[tokio::test]
+async fn a_run_whose_key_has_a_task_does_not_start_again() {
+    let (st, base) = in_memory().await;
+    let one_am = twice_a_day(&base, "queue").await;
+    let fired = schedule::fire_due(&st, one_am).await;
+    assert_eq!(count(&outcomes_of(&fired, "s"), Outcome::Started), 1);
+    let (_, view) = get(&base, "/v1/schedules/s").await;
+    let first = view["last_task_id"].clone();
+
+    // 02:00, same date, same key: the 01:00 task answers for it.
+    let fired = schedule::fire_due(&st, one_am + HOUR).await;
+    assert_eq!(outcomes_of(&fired, "s"), [Outcome::Duplicate]);
+    let (_, view) = get(&base, "/v1/schedules/s").await;
+    assert_eq!(view["last_task_id"], first);
+    assert_eq!(view["handled_until_ms"], one_am + HOUR);
+}
+
+#[tokio::test]
+async fn a_key_only_the_store_still_knows_stops_a_run_after_a_restart() {
+    let Some(url) = fresh_db().await else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return;
+    };
+    // Finished tasks are removed at once; their keys are archived in the store.
+    let (st, base) = on_postgres_with(&url, 0, Duration::ZERO).await;
+    let one_am = twice_a_day(&base, "queue").await;
+    schedule::fire_due(&st, one_am).await;
+    let (_, view) = get(&base, "/v1/schedules/s").await;
+    let first = view["last_task_id"].as_str().unwrap().to_owned();
+    let (status, _) = send(
+        reqwest::Method::POST,
+        format!("{base}/v1/tasks/{first}/cancel"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    st.tick(); // removes the finished task and archives its key
+    st.flush().await.unwrap();
+    assert!(
+        st.run(|inner, _| inner.sched.get(first.parse().unwrap()))
+            .is_none()
+    );
+    drop(st);
+
+    // A new orchestrator holds the key in neither its tasks nor its memory: only the store does.
+    let (st, base) = on_postgres_with(&url, 0, Duration::ZERO).await;
+    let fired = schedule::fire_due(&st, one_am + HOUR).await;
+    assert_eq!(outcomes_of(&fired, "s"), [Outcome::Duplicate]);
+    let (_, view) = get(&base, "/v1/schedules/s").await;
+    assert_eq!(
+        view["last_task_id"],
+        first.as_str(),
+        "the archived task answers"
+    );
+    assert_eq!(view["handled_until_ms"], one_am + HOUR);
 }
 
 #[tokio::test]

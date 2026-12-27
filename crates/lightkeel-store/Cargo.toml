@@ -13,7 +13,7 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["time"] }
 tracing = "0.1.45"
 uuid = "1.26.1"
-lightkeel-core = { version = "0.6.0", path = "../lightkeel-core" }
+lightkeel-core = { version = "0.7.0", path = "../lightkeel-core" }
 
 [lints]
 workspace = true

@@ -20,7 +20,7 @@ tokio = { version = "1.54.2", features = ["full"] }
 tracing = "0.1.44"
 tracing-opentelemetry = "0.34.0"
 uuid = { version = "1.29.3", features = ["v4"] }
-lightkeel-core = { version = "0.6.0", path = "../lightkeel-core" }
+lightkeel-core = { version = "0.7.0", path = "../lightkeel-core" }
 
 [lints]
 workspace = true

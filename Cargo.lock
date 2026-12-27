@@ -446,7 +446,7 @@ dependencies = [
 
 [[package]]
 name = "demo-client"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "lightkeel-sdk",
  "lightkeel-telemetry",
@@ -1262,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "lightkeel-bench"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "lightkeel-sdk",
  "serde_json",
@@ -1271,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "lightkeel-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "proptest",
  "serde",
@@ -1282,7 +1282,7 @@ dependencies = [
 
 [[package]]
 name = "lightkeel-outbox"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "lightkeel-core",
@@ -1301,7 +1301,7 @@ dependencies = [
 
 [[package]]
 name = "lightkeel-sdk"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "lightkeel-core",
  "opentelemetry",
@@ -1317,7 +1317,7 @@ dependencies = [
 
 [[package]]
 name = "lightkeel-server"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "croner",
@@ -1343,7 +1343,7 @@ dependencies = [
 
 [[package]]
 name = "lightkeel-store"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "lightkeel-core",
  "serde_json",
@@ -1356,7 +1356,7 @@ dependencies = [
 
 [[package]]
 name = "lightkeel-telemetry"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "opentelemetry",
  "opentelemetry-appender-tracing",
@@ -1501,7 +1501,7 @@ dependencies = [
 
 [[package]]
 name = "mongo-demo"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "futures",

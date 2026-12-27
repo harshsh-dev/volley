@@ -18,8 +18,8 @@ serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["full"] }
 tracing = "0.1.44"
 tracing-opentelemetry = "0.34.0"
-lightkeel-sdk = { version = "0.6.0", path = "../../crates/lightkeel-sdk" }
-lightkeel-telemetry = { version = "0.6.0", path = "../../crates/lightkeel-telemetry" }
+lightkeel-sdk = { version = "0.7.0", path = "../../crates/lightkeel-sdk" }
+lightkeel-telemetry = { version = "0.7.0", path = "../../crates/lightkeel-telemetry" }
 
 [lints]
 workspace = true
