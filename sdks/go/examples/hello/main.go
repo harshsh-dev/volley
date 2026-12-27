@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"log"
 
-	wo "github.com/harshsh-dev/worker-orchestrator/sdks/go"
+	wo "github.com/harshsh-dev/volley/sdks/go"
 )
 
 type person struct{ Name string }

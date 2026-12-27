@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	wo "github.com/harshsh-dev/worker-orchestrator/sdks/go"
+	wo "github.com/harshsh-dev/volley/sdks/go"
 )
 
 type input struct {

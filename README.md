@@ -1,10 +1,11 @@
-# Worker Orchestrator
+# Volley
 
-[![CI](https://github.com/harshsh-dev/worker-orchestrator/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/harshsh-dev/worker-orchestrator/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/harshsh-dev/worker-orchestrator)](https://github.com/harshsh-dev/worker-orchestrator/releases)
+[![CI](https://github.com/harshsh-dev/volley/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/harshsh-dev/volley/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/harshsh-dev/volley)](https://github.com/harshsh-dev/volley/releases)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
-Queues, limits, retries and multi-step workflows for your services, in one Rust server on PostgreSQL.
+Many tasks at once, from a small, steady footprint. Queues, limits, retries and multi-step workflows for
+your services, in one Rust server on PostgreSQL. No garbage collector: the memory it holds is what it needs.
 
 Your service submits a task. The orchestrator queues it, enforces limits, hands it to a worker, retries it
 if the worker fails or dies, and reports the result. You can watch every step in Grafana.
@@ -25,8 +26,8 @@ if the worker fails or dies, and reports the result. You can watch every step in
 You need Docker with Compose.
 
 ```sh
-git clone https://github.com/harshsh-dev/worker-orchestrator.git
-cd worker-orchestrator
+git clone https://github.com/harshsh-dev/volley.git
+cd volley
 docker compose -f deploy/docker-compose.yml up --build
 ```
 
@@ -56,7 +57,7 @@ curl -X POST localhost:8080/v1/workers/poll -H 'content-type: application/json' 
 Add the SDK to `Cargo.toml`:
 
 ```toml
-wo-sdk = { git = "https://github.com/harshsh-dev/worker-orchestrator", tag = "v0.4.0" }
+wo-sdk = { git = "https://github.com/harshsh-dev/volley", tag = "v0.5.0" }
 ```
 
 This workflow has two blocks; the second one uses the result of the first. Run it with

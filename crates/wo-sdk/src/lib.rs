@@ -1,4 +1,4 @@
-//! Rust SDK for the worker orchestrator.
+//! Rust SDK for Volley, the task orchestrator.
 //!
 //! - [`Client`] submits tasks, waits for results, cancels and configures queues.
 //! - [`Worker`] pulls tasks for a queue and runs a [`Handler`] on each, with

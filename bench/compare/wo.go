@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	wo "github.com/harshsh-dev/worker-orchestrator/sdks/go"
+	wo "github.com/harshsh-dev/volley/sdks/go"
 )
 
 // This orchestrator, through its Go SDK. The Go SDK has no child tasks yet, so the fan-out

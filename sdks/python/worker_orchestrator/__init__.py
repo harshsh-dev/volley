@@ -1,4 +1,4 @@
-"""Client and worker for the worker orchestrator. Needs only the standard library."""
+"""Client and worker for Volley, a task orchestrator. Needs only the standard library."""
 
 from .client import (
     ApiError,

@@ -1,4 +1,4 @@
-// Package wo is the client and worker for the worker orchestrator.
+// Package wo is the client and worker for Volley, a task orchestrator.
 // It needs only the standard library.
 package wo
 

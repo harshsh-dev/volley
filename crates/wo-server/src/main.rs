@@ -1,4 +1,4 @@
-//! Worker orchestrator server.
+//! Volley server.
 
 use std::future::IntoFuture;
 use std::sync::{Arc, OnceLock};

@@ -1,4 +1,4 @@
-//! Core domain of the worker orchestrator: task model and scheduler state machine.
+//! Core domain of Volley, the task orchestrator: task model and scheduler state machine.
 //! No I/O and no async runtime, so it can be tested deterministically.
 
 pub mod error;
