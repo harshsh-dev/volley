@@ -63,6 +63,11 @@ public final class Task {
         return at == null || at.isNull() ? null : at.asLong();
     }
 
+    /** The name of the signal it waits for, or null. */
+    public String awaitingSignal() {
+        return json.path("awaiting_signal").asText(null);
+    }
+
     /** The result. Of a task with a plan: the results of its blocks by name. */
     public <T> T result(Class<T> type) {
         return Json.read(mapper, json.path("result"), type, "result");

@@ -96,7 +96,7 @@ One run each, on one laptop. Method and caveats: [comparison](docs/COMPARISON.md
 [Workflow pages](docs/WORKFLOW_UI.md)
 
 Before 1.0 the API may still change. For now: one active server per database (plus standbys), and child tasks
-and waiting for signals in the Rust SDK only. Next steps: [development plan](docs/DEVELOPMENT_PLAN.md).
+in the Rust SDK only. Next steps: [development plan](docs/DEVELOPMENT_PLAN.md).
 
 ## Contributing and license
 

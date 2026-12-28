@@ -306,6 +306,78 @@ class SdkTest {
     }
 
     @Test
+    void aSignalWakesAWaitingHandler() throws Exception {
+        AtomicInteger runs = new AtomicInteger();
+        List<String> charges = new CopyOnWriteArrayList<>();
+        worker.on(queue, ctx -> {
+            runs.incrementAndGet();
+            ctx.subBlock("charge", String.class, key -> {
+                charges.add(key);
+                return "ok";
+            });
+            Signal got = ctx.awaitSignal("approval", "approve", Duration.ofSeconds(30)).orElseThrow();
+            return List.of(got.payload(Map.class).get("by"), got.id(), got.name(), got.sentAtMs() > 0);
+        }).start();
+        Task task = client.submit(queue, null);
+        long until = System.nanoTime() + 5_000_000_000L;
+        while (!"approve".equals(task.awaitingSignal())) {
+            assertTrue(System.nanoTime() < until);
+            Thread.sleep(50);
+            task = client.get(task.id());
+        }
+        assertEquals("sleeping", task.state());
+        assertTrue(client.signal(task.id(), "s-1", "approve", Map.of("by", "ana")));
+        assertFalse(client.signal(task.id(), "s-1", "approve", Map.of("by", "bo")), "a repeat is dropped");
+        Task done = waitFor(task.id());
+        assertEquals("succeeded", done.state());
+        assertEquals(List.of("ana", "s-1", "approve", true), done.result(List.class));
+        assertNull(done.awaitingSignal());
+        assertEquals(2, runs.get(), "the handler ran again after the wait");
+        assertEquals(1, charges.size(), "a wait is not a retry");
+        ApiException ended = assertThrows(ApiException.class, () -> client.signal(done.id(), "s-2", "approve", null));
+        assertEquals(409, ended.status());
+        assertEquals("task_ended", ended.code());
+    }
+
+    @Test
+    void aSignalSentBeforeTheWaitIsTakenAtOnce() throws Exception {
+        CountDownLatch gate = new CountDownLatch(1);
+        worker.on(queue, ctx -> {
+            gate.await(5, TimeUnit.SECONDS);
+            int first = ctx.awaitSignal("first", "go", Duration.ofMillis(500)).orElseThrow().payload(Integer.class);
+            boolean timedOut = ctx.awaitSignal("second", "go", Duration.ofMillis(500)).isEmpty();
+            return List.of(first, timedOut);
+        }).start();
+        Task task = client.submit(queue, null);
+        assertTrue(client.signal(task.id(), "early", "go", 7));
+        assertTrue(client.signal(task.id(), "unrelated", "other", 8));
+        gate.countDown();
+        assertEquals(List.of(7, true), waitFor(task.id()).result(List.class));
+    }
+
+    @Test
+    void aWaitForAStepAnotherKindRecordedFails() throws Exception {
+        worker.on(queue, ctx -> {
+            ctx.subBlock("step", Map.class, key -> Map.of("wake_at_ms", 1));
+            return ctx.awaitSignal("step", "go", Duration.ofSeconds(1));
+        }).start();
+        Task done = waitFor(client.submit(queue, null).id());
+        assertEquals("failed", done.state());
+        assertTrue(done.error().contains("not by a wait for a signal"), done.error());
+        assertEquals(1, done.json().path("attempt").asInt(), "fatal: not retried");
+    }
+
+    private Task waitFor(String id) throws InterruptedException {
+        long until = System.nanoTime() + 10_000_000_000L;
+        Task task = client.get(id);
+        while (!task.done() && System.nanoTime() < until) {
+            Thread.sleep(50);
+            task = client.get(id);
+        }
+        return task;
+    }
+
+    @Test
     void clientErrors() {
         assertEquals(400, assertThrows(ApiException.class, () -> client.submit("not a queue", null)).status());
         assertThrows(IllegalArgumentException.class, () -> client.submit(queue, new Object()));

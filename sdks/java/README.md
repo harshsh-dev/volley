@@ -64,11 +64,10 @@ Activities can stay as they are; the workflow class becomes a plan.
 | Heartbeat | Automatic |
 | `Workflow.sleep(Duration.ofHours(1))` | `ctx.sleep("wait", Duration.ofHours(1))` in the block handler; code before it that must not repeat goes into `ctx.subBlock` |
 | Starting a workflow later | `new TaskOptions().delayMs(...)`, or `block("x").delayMs(...)` |
+| `Workflow.await(...)` on a signal | `client.signal(taskId, signalId, "approve", payload)`, and `ctx.awaitSignal("approval", "approve", Duration.ofDays(1))` in the block handler; [signals](../../docs/SIGNALS.md) |
 | Schedules (cron) | `PUT /v1/schedules/{name}` over HTTP, with catch-up and overlap policies; [schedules](../../docs/SCHEDULES.md) |
 
-Not available yet: waiting for a [signal](../../docs/SIGNALS.md) in a handler (send them over
-HTTP; the Rust SDK waits for them), child workflows, and choosing
-the next step from a result. A plan is fixed when it is
+Not available yet: child workflows, and choosing the next step from a result. A plan is fixed when it is
 submitted. A handler can branch inside one block, or submit another task. Leave workflows that depend
 on these in Temporal for now.
 

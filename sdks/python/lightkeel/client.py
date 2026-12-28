@@ -81,6 +81,8 @@ class Task:
     retry: Optional[Dict[str, Any]] = None
     #: While the task waits for a retry: when it starts, in ms since the Unix epoch.
     next_retry_at_ms: Optional[int] = None
+    #: The name of the signal it waits for, if it does.
+    awaiting_signal: Optional[str] = None
 
     @property
     def done(self) -> bool:
@@ -100,7 +102,24 @@ class Task:
             archived=v.get("archived", False),
             retry=v.get("retry"),
             next_retry_at_ms=v.get("next_retry_at_ms"),
+            awaiting_signal=v.get("awaiting_signal"),
         )
+
+
+@dataclass(frozen=True)
+class Signal:
+    """A signal a task took, see :meth:`Context.await_signal`."""
+
+    #: Chosen by the sender.
+    id: str
+    name: str
+    payload: Any
+    #: When the orchestrator took it, in ms since the Unix epoch.
+    sent_at_ms: int
+
+    @staticmethod
+    def _of(v: Dict[str, Any]) -> Signal:
+        return Signal(id=v["id"], name=v["name"], payload=v.get("payload"), sent_at_ms=v["sent_at_ms"])
 
 
 
@@ -340,6 +359,18 @@ class Client:
 
     def cancel(self, task_id: str) -> Task:
         return Task._of(self._call("POST", f"/v1/tasks/{quote(task_id, safe='')}/cancel"))
+
+    def signal(self, task_id: str, name: str, payload: Any = None, *, id: str) -> bool:
+        """Sends the signal ``name`` to a task: one with a plan (for all of its blocks), or
+        without. Returns once it is durable, so a handler waiting for it gets it even if its
+        worker is down now.
+
+        ``id`` is yours to choose, 1 to 256 bytes. A signal sent again with an id the task has
+        seen is dropped, so retrying is safe: then this returns False. Raises :class:`ApiError`
+        with code ``task_ended`` once the task has finished.
+        """
+        body = {"id": id, "name": name, "payload": payload}
+        return self._call("POST", f"/v1/tasks/{quote(task_id, safe='')}/signals", body)["accepted"]
 
     def close(self) -> None:
         with self._lock:

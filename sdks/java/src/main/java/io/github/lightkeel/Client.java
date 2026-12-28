@@ -163,6 +163,22 @@ public final class Client {
         return new Task(call("POST", "/v1/tasks/" + encode(id) + "/cancel", null, null), mapper);
     }
 
+    /**
+     * Sends the signal {@code name} to a task: one with a plan (for all of its blocks), or without.
+     * Returns once it is durable, so a handler waiting for it gets it even if its worker is down now.
+     *
+     * <p>{@code signalId} is yours to choose, 1 to 256 bytes. A signal sent again with an id the task
+     * has seen is dropped, so retrying is safe: then this returns false. Throws {@link ApiException}
+     * with code {@code task_ended} once the task has finished.
+     */
+    public boolean signal(String taskId, String signalId, String name, Object payload) {
+        ObjectNode body = mapper.createObjectNode().put("id", signalId).put("name", name);
+        body.set("payload", Json.write(mapper, payload, "payload of signal " + signalId));
+        return call("POST", "/v1/tasks/" + encode(taskId) + "/signals", body, null)
+                .path("accepted")
+                .asBoolean();
+    }
+
     private ObjectNode submitBody(String queue, Object payload, Step plan, TaskOptions options) {
         ObjectNode body = mapper.createObjectNode();
         body.put("queue", queue);

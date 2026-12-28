@@ -19,6 +19,14 @@ match ctx.await_signal("approval", "approve", Duration::from_secs(86_400)).await
 }
 ```
 
+```python
+# In the handler (Python SDK):
+got = ctx.await_signal("approval", "approve", timedelta(days=1))
+if got is None:
+    return escalate()  # nothing came within a day
+ship(got.payload)
+```
+
 | Field | Meaning |
 | --- | --- |
 | `id` | Chosen by the sender, 1 to 256 bytes. A signal sent again with an id the task has seen is dropped (`"accepted": false`), so a sender can retry safely. |
@@ -81,6 +89,15 @@ with `400`. The ids of delivered signals are kept with the task to drop repeats.
 
 ## SDKs
 
-The Rust SDK sends signals (`Client::signal`) and waits for them (`TaskContext::await_signal`).
-Other languages send them over HTTP; waiting for one in a Python, Go or Java handler is not
-available yet.
+Every SDK sends signals and waits for them. While it waits, the handler's attempt has ended:
+the call raises the SDK's sleeping error, which the handler lets pass, like a durable sleep.
+
+| | Send | Wait in a handler |
+| --- | --- | --- |
+| Rust | `client.signal(id, &SignalRequest { .. })` | `ctx.await_signal(step, name, timeout).await?`, an `Option<Signal>` |
+| Python | `client.signal(task_id, name, payload, id=...)` | `ctx.await_signal(step, name, seconds)`, a `Signal` or None |
+| Go | `client.Signal(ctx, taskID, lightkeel.SignalRequest{ID: ..., Name: ..., Payload: ...})` | `e.AwaitSignal(ctx, step, name, timeout)`, a `*Signal` or nil |
+| Java | `client.signal(taskId, signalId, name, payload)` | `ctx.awaitSignal(step, name, timeout)`, an `Optional<Signal>` |
+
+Each returns whether the signal was accepted (`false` for a repeated id), and `Task` shows the name
+of the signal a task waits for (`awaiting_signal`).

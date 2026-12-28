@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -170,6 +171,73 @@ public final class Context {
         }
         lose();
         throw new SleepingException();
+    }
+
+    /**
+     * Waits for a signal named {@code signal}, sent to this task with {@link Client#signal}, for at
+     * most {@code timeout}. Returns it, or an empty Optional if none came in time:
+     *
+     * <pre>{@code
+     * Optional<Signal> got = ctx.awaitSignal("approval", "approve", Duration.ofDays(1));
+     * if (got.isEmpty()) {
+     *     return escalate();
+     * }
+     * ship(got.get().payload(Order.class));
+     * }</pre>
+     *
+     * <p>A signal sent earlier is taken at once. Otherwise the orchestrator ends this attempt and
+     * frees the worker, like {@link #sleep}: this throws {@link SleepingException}, let it pass. The
+     * handler runs again from the start once a signal comes or the timeout passes, also across
+     * restarts. The outcome is recorded under the step {@code name} (shared with sub-blocks and
+     * sleeps), so when the handler runs again this returns it at once; each signal is delivered
+     * once. The timeout counts from the first call. A task with a plan has one set of signals, for
+     * all of its blocks.
+     */
+    public Optional<Signal> awaitSignal(String name, String signal, Duration timeout) {
+        if (saved.containsKey(name)) {
+            Optional<Signal> got = Signal.outcome(saved.get(name), client.mapper);
+            if (got == null) {
+                throw new FatalException(
+                        "step " + name + " was recorded by a sub-block or sleep, not by a wait for a signal");
+            }
+            return got;
+        }
+        ObjectNode body = client.mapper.createObjectNode()
+                .put("name", name)
+                .put("signal", signal)
+                .put("timeout_ms", Math.max(1, timeout.toMillis()));
+        long backoff = 100;
+        JsonNode ack;
+        for (int attempt = 1; ; attempt++) {
+            try {
+                ack = post("await-signal", body);
+                break;
+            } catch (OrchestratorException e) {
+                // Also a lost answer to an earlier try that started the wait.
+                if (e.leaseLost()) {
+                    lose();
+                    throw new LeaseLostException();
+                }
+                if (e.rejected()) {
+                    throw new FatalException("waiting for signal " + signal + " was refused: " + e.getMessage(), e);
+                }
+                if (attempt == 5 || Thread.currentThread().isInterrupted()) {
+                    throw e;
+                }
+            }
+            Client.sleep(backoff);
+            backoff *= 2;
+        }
+        if (ack.path("waiting").asBoolean(false)) {
+            lose();
+            throw new SleepingException();
+        }
+        Optional<Signal> got = Signal.outcome(ack, client.mapper);
+        if (got == null) {
+            throw new OrchestratorException("waiting for signal " + signal + ": unexpected answer " + ack, null);
+        }
+        saved.put(name, ack);
+        return got;
     }
 
     private void save(String name, JsonNode output) {
