@@ -10,6 +10,7 @@ The [Java](java), [Python](python) and [Go](go) SDKs work the same way. The Rust
 | The block's own payload | `ctx.payload(X.class)` | `ctx.payload` | `e.Payload(&x)` |
 | A step that is saved | `ctx.subBlock("pay", String.class, key -> ...)` | `ctx.sub_block("pay", lambda key: ...)` | `lightkeel.SubBlock(ctx, e, "pay", func(key string) ...)` |
 | Sleep without holding a worker | `ctx.sleep("wait", Duration.ofHours(1))` | `ctx.sleep("wait", 3600)` | `return nil, e.Sleep(ctx, "wait", time.Hour)` (when it is not nil) |
+| Wait for a [signal](../docs/SIGNALS.md) | `ctx.awaitSignal("approval", "approve", Duration.ofDays(1))`, an `Optional<Signal>` | `ctx.await_signal("approval", "approve", 86400)`, a `Signal` or None | `got, err := e.AwaitSignal(ctx, "approval", "approve", 24*time.Hour)`; return `err` when it is not nil, `got` is nil on a timeout |
 | Fail without another try | `throw new FatalException("...")` | `raise FatalError("...")` | `return nil, lightkeel.Fatal(err)` |
 | In an `on_failure` step: what went wrong | `ctx.failure()` | `ctx.failure` | `e.Failure` |
 | Was the task cancelled? | `ctx.cancelled()` | `ctx.cancelled` | `ctx.Done()` |
@@ -23,6 +24,8 @@ What they do for you:
 - Submitting is safe to retry: without an idempotency key, a random one is sent, kept only as long as the task.
 - With a key of yours, submitting it again returns the first task for 7 days by default, even after the task was
   removed (`archived` is then true). Set `idempotency_ttl_ms` per queue or per submit.
+- Signals to a task: `client.signal(taskId, signalId, name, payload)` / `client.signal(task_id, name, payload, id=...)` /
+  `client.Signal(ctx, taskID, lightkeel.SignalRequest{...})`. The signal id is yours, so sending it again is safe.
 - Many tasks at once: `submitBatch` / `submit_batch` / `SubmitBatch` send 1,000 per request and return a result per
   task. See [batch submit](../docs/OUTBOX.md#batch-submit).
 

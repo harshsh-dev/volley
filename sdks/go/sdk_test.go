@@ -314,7 +314,9 @@ func TestCancelReachesTheHandler(t *testing.T) {
 		return nil, ctx.Err()
 	})
 	start(t, w)
-	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	// The handler runs until cancelled, so Run always gives up. Long enough for the submit
+	// itself to answer on a slow machine: with less, Run could give up before it has a task.
+	short, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	task, err := client.Run(short, Request{Queue: w.queue})
 	if !errors.Is(err, context.DeadlineExceeded) || task == nil {

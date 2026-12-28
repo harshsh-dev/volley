@@ -30,9 +30,11 @@ use crate::packed::Packed;
 use crate::plan::{Actions, BlockState, Graph, NodeStatus, Step};
 use crate::ratelimit::{Bucket, LimitMode, MAX_RATE, RateLimit, ResourceConfig};
 use crate::schedule::Schedule;
+use crate::signal::{Inbox, SignalWait, TaskSignals};
 use crate::validate;
 
 mod fanout;
+mod signals;
 use fanout::child_id;
 pub use fanout::child_id_of;
 
@@ -153,6 +155,24 @@ pub enum Event {
         queue: String,
         group: String,
     },
+    /// An execution waits for a signal (its handler called `await_signal`).
+    AwaitingSignal {
+        run: RunRef,
+        queue: String,
+        signal: String,
+    },
+    /// A task took a signal. `woke` executions waiting for it were queued again.
+    Signalled {
+        queue: String,
+        woke: usize,
+    },
+    /// A waiting execution got its signal, or its wait timed out.
+    SignalDelivered {
+        run: RunRef,
+        queue: String,
+        signal: String,
+        timed_out: bool,
+    },
     /// The join of a group of children was decided.
     Joined {
         run: RunRef,
@@ -223,6 +243,8 @@ struct Task {
     spawned_by: Option<Box<SpawnedBy>>,
     /// Groups of child tasks this execution spawned.
     children: Vec<ChildGroup>,
+    /// Its inbox and what it waits for; boxed because most tasks have neither.
+    signals: Option<Box<TaskSignals>>,
     /// See `Task::compact`.
     compacted: bool,
 }
@@ -329,7 +351,21 @@ impl Task {
             finished_at_ms: None,
             spawned_by: self.spawned_by.as_deref().cloned(),
             children: self.children.clone(),
+            signals: self
+                .signals
+                .as_ref()
+                .map(|s| s.inbox.pending.clone())
+                .unwrap_or_default(),
+            awaiting_signal: self.awaiting_signal().map(|w| w.signal.clone()),
         }
+    }
+
+    /// What it waits for, while it sleeps for a signal.
+    fn awaiting_signal(&self) -> Option<&SignalWait> {
+        if self.state != TaskState::Sleeping {
+            return None;
+        }
+        self.signals.as_ref()?.wait.as_ref()
     }
 
     fn record(&self, clock: Clock) -> TaskRecord {
@@ -363,6 +399,7 @@ impl Task {
             retry: self.retry.as_deref().cloned(),
             spawned_by: self.spawned_by.as_deref().cloned(),
             children: self.children.clone(),
+            signals: self.signals.as_deref().cloned(),
         }
     }
 
@@ -403,6 +440,7 @@ impl Task {
             retry: r.retry.map(Box::new),
             spawned_by: r.spawned_by.map(Box::new),
             children: r.children,
+            signals: r.signals.filter(|s| !s.is_empty()).map(Box::new),
             compacted: false,
         }
     }
@@ -674,6 +712,8 @@ struct GraphTask {
     retry: Option<RetryPolicy>,
     /// For a child task: the execution that spawned it.
     spawned_by: Option<Box<SpawnedBy>>,
+    /// Signals sent to the task, for all of its blocks.
+    inbox: Option<Box<Inbox>>,
     /// See `GraphTask::compact`.
     compacted: bool,
 }
@@ -721,6 +761,12 @@ impl GraphTask {
             finished_at_ms: None,
             spawned_by: self.spawned_by.as_deref().cloned(),
             children: Vec::new(),
+            signals: self
+                .inbox
+                .as_ref()
+                .map(|i| i.pending.clone())
+                .unwrap_or_default(),
+            awaiting_signal: None,
         }
     }
 
@@ -828,6 +874,7 @@ impl GraphTask {
             block_errors: self.errors.clone(),
             decided: self.graph.decided().to_vec(),
             spawned_by: self.spawned_by.as_deref().cloned(),
+            inbox: self.inbox.as_deref().cloned(),
         }
     }
 
@@ -874,6 +921,7 @@ impl GraphTask {
             errors: r.block_errors,
             retry: r.retry,
             spawned_by: r.spawned_by.map(Box::new),
+            inbox: r.inbox.filter(|i| !i.is_empty()).map(Box::new),
             compacted: false,
         })
     }
@@ -1737,6 +1785,7 @@ impl Scheduler {
             retry: new.retry.map(Box::new),
             spawned_by: new.spawned_by.map(Box::new),
             children: Vec::new(),
+            signals: None,
             compacted: false,
         }
     }
@@ -1838,6 +1887,7 @@ impl Scheduler {
             errors: vec![None; n],
             retry: req.retry,
             spawned_by: spawned_by.map(Box::new),
+            inbox: None,
             compacted: false,
         };
         if place == Place::Store {
@@ -2611,6 +2661,17 @@ impl Scheduler {
                 let (run, queue_name) = (task.run_ref(), task.queue.clone());
                 if let Some(q) = self.queues.get_mut(&queue_name) {
                     q.sleeping = q.sleeping.saturating_sub(1);
+                }
+                // A wait for a signal ends at `max_duration_ms` at the latest.
+                if let Some(l) = task.limits.as_ref().filter(|l| l.total_passed(now)) {
+                    let error = l.total_error();
+                    self.events.push(Event::TimedOut {
+                        run,
+                        queue: queue_name,
+                        total: true,
+                    });
+                    self.finish(id, TaskState::Failed, Some(error), now);
+                    continue;
                 }
                 self.requeue_after_wait(id, now);
                 self.events.push(Event::Woke {

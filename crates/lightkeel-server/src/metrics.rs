@@ -44,6 +44,7 @@ pub struct Metrics {
     task_graph_time: HistogramVec,
     checkpoints: IntCounterVec,
     joins: IntCounterVec,
+    signals: IntCounterVec,
     store_writes: IntCounterVec,
     store_write_time: HistogramVec,
     store_batch_size: HistogramVec,
@@ -230,6 +231,12 @@ impl Metrics {
                 "Groups of child tasks whose join was decided, by outcome",
                 &["queue", "outcome"],
             )?,
+            signals: counter(
+                &r,
+                "signals_total",
+                "Signals taken by tasks (sent) and waits for one that ended (delivered, timed_out)",
+                &["queue", "outcome"],
+            )?,
             store_writes: counter(
                 &r,
                 "store_writes_total",
@@ -278,7 +285,21 @@ impl Metrics {
                 .wake_lag
                 .with_label_values(&[queue.as_str()])
                 .observe(lag.as_secs_f64()),
-            Event::Sleeping { .. } | Event::Awaiting { .. } => {}
+            Event::Sleeping { .. } | Event::Awaiting { .. } | Event::AwaitingSignal { .. } => {}
+            Event::Signalled { queue, .. } => {
+                self.signals
+                    .with_label_values(&[queue.as_str(), "sent"])
+                    .inc();
+            }
+            Event::SignalDelivered {
+                queue, timed_out, ..
+            } => self
+                .signals
+                .with_label_values(&[
+                    queue.as_str(),
+                    if *timed_out { "timed_out" } else { "delivered" },
+                ])
+                .inc(),
             Event::Joined { queue, outcome, .. } => self
                 .joins
                 .with_label_values(&[

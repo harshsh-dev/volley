@@ -145,6 +145,8 @@ type Task struct {
 	Retry *RetryPolicy `json:"retry"`
 	// NextRetryAtMs: while the task waits for a retry, when it starts (unix ms).
 	NextRetryAtMs int64 `json:"next_retry_at_ms"`
+	// AwaitingSignal is the name of the signal it waits for, if it does.
+	AwaitingSignal string `json:"awaiting_signal"`
 }
 
 // BlockState is the state of one block of a task: pending, active, succeeded, failed,
@@ -422,6 +424,47 @@ func (c *Client) Cancel(ctx context.Context, id string) (*Task, error) {
 		return nil, err
 	}
 	return &t, nil
+}
+
+// SignalRequest is a signal to send to a task.
+type SignalRequest struct {
+	// ID is yours to choose, 1 to 256 bytes. A signal sent again with an ID the task has
+	// seen is dropped, so retrying is safe.
+	ID string `json:"id"`
+	// Name is what the handler waits for.
+	Name    string `json:"name"`
+	Payload any    `json:"payload,omitempty"`
+}
+
+// Signal is a signal a task took, see Execution.AwaitSignal.
+type Signal struct {
+	// ID was chosen by the sender.
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	RawPayload json.RawMessage `json:"payload"`
+	// SentAtMs is when the orchestrator took it (unix ms).
+	SentAtMs int64 `json:"sent_at_ms"`
+}
+
+// Payload decodes what the signal carries.
+func (s *Signal) Payload(v any) error {
+	return fatal(decode(s.RawPayload, v), "payload of signal "+s.ID)
+}
+
+// Signal sends a signal to a task: one with a plan (for all of its blocks), or without. It
+// returns once the signal is durable, so a handler waiting for it gets it even if its worker
+// is down now. accepted is false if a signal with this ID was sent to the task before: this
+// one was dropped. Once the task has finished it fails with an APIError whose Code is
+// task_ended.
+func (c *Client) Signal(ctx context.Context, taskID string, s SignalRequest) (accepted bool, err error) {
+	var ack struct {
+		Accepted bool `json:"accepted"`
+	}
+	path := "/v1/tasks/" + url.PathEscape(taskID) + "/signals"
+	if err := c.call(ctx, http.MethodPost, path, "", s, &ack); err != nil {
+		return false, err
+	}
+	return ack.Accepted, nil
 }
 
 // call sends one request, to each address in turn until one leads.

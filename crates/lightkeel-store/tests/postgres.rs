@@ -935,3 +935,78 @@ async fn children_and_their_parent_survive_a_restart() {
     };
     assert_eq!(other.spawned_by.unwrap().group, "rows");
 }
+
+#[tokio::test]
+async fn signals_and_waits_survive_a_restart() {
+    let Some(store) = fresh_store().await else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return;
+    };
+    let now = Instant::now();
+    let mut s = Scheduler::new(QueueConfig::default(), Duration::from_secs(60));
+    let signal = |id: &str| lightkeel_core::SignalRequest {
+        id: id.into(),
+        name: "go".into(),
+        payload: json!({"n": id}),
+    };
+    // A task waits for `go`, and has one `later` pending.
+    let plain = s.submit(req(None), now).unwrap().0.id;
+    let t = s.poll("q", 1, now).pop().unwrap();
+    let wait = lightkeel_core::AwaitSignalRequest {
+        lease_token: t.lease_token,
+        name: "step".into(),
+        signal: "go".into(),
+        timeout_ms: 60_000,
+    };
+    assert!(s.await_signal(plain, &wait, now).unwrap().waiting);
+    let mut later = signal("l1");
+    later.name = "later".into();
+    s.signal(plain, later, now).unwrap();
+    // A task with a plan holds a signal for its blocks.
+    let mut with_plan = req(None);
+    with_plan.plan = Some(Step::Block(BlockSpec {
+        name: "a".into(),
+        ..BlockSpec::default()
+    }));
+    let graph = s.submit(with_plan, now).unwrap().0.id;
+    s.signal(graph, signal("g1"), now).unwrap();
+    store.apply(&coalesce(s.drain_changes())).await.unwrap();
+
+    let snap = store.load().await.unwrap();
+    let mut s = Scheduler::restore(
+        QueueConfig::default(),
+        Duration::from_secs(60),
+        snap.queues,
+        snap.tasks,
+        snap.graphs,
+        now,
+    )
+    .unwrap();
+    let view = s.get(plain).unwrap();
+    assert_eq!(view.state, TaskState::Sleeping);
+    assert_eq!(view.awaiting_signal.as_deref(), Some("go"));
+    assert_eq!(view.signals[0].id, "l1");
+    assert_eq!(s.get(graph).unwrap().signals[0].payload, json!({"n": "g1"}));
+    // Ids are remembered, and the wait wakes when its signal comes.
+    assert!(!s.signal(graph, signal("g1"), now).unwrap().accepted);
+    s.signal(plain, signal("p1"), now).unwrap();
+    assert_eq!(s.get(plain).unwrap().state, TaskState::Queued);
+    let t = s
+        .poll("q", 2, now)
+        .into_iter()
+        .find(|t| t.id == plain)
+        .unwrap();
+    let wait = lightkeel_core::AwaitSignalRequest {
+        lease_token: t.lease_token,
+        ..wait
+    };
+    let ack = s.await_signal(plain, &wait, now).unwrap();
+    assert_eq!(ack.signal.unwrap().id, "p1");
+    store.apply(&coalesce(s.drain_changes())).await.unwrap();
+    let snap = store.load().await.unwrap();
+    let rec = snap.tasks.iter().find(|r| r.id == plain).unwrap();
+    let signals = rec.signals.as_ref().unwrap();
+    assert_eq!(signals.inbox.delivered, ["p1"]);
+    assert!(signals.wait.is_none());
+    assert_eq!(rec.checkpoints[0].output["signal"]["id"], "p1");
+}

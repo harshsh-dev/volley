@@ -7,7 +7,7 @@ import unittest
 import uuid
 
 from lightkeel import (
-    ApiError, Client, FatalError, TaskFailed, TaskTimeout, TransportError, Worker, block, parallel, retry_policy,
+    ApiError, Client, FatalError, Signal, TaskFailed, TaskTimeout, TransportError, Worker, block, parallel, retry_policy,
     sequence,
 )
 
@@ -215,6 +215,67 @@ class SdkTest(unittest.TestCase):
         self.assertEqual(done.result, "ran")
         self.assertGreaterEqual(time.monotonic() - started, 1.0)
 
+    def test_a_signal_wakes_a_waiting_handler(self):
+        runs, charges = [], []
+
+        def approve(ctx):
+            runs.append(ctx.attempt)
+            ctx.sub_block("charge", lambda key: charges.append(key) or "ok")
+            got = ctx.await_signal("approval", "approve", 30)
+            return {"by": got.payload["by"], "id": got.id, "name": got.name, "at": got.sent_at_ms > 0}
+
+        self.worker.on(self.queue, approve)
+        self.worker.start()
+        task = self.client.submit(self.queue)
+        self._wait_for(lambda: self.client.get(task.id).awaiting_signal == "approve")
+        self.assertEqual(self.client.get(task.id).state, "sleeping")
+        self.assertTrue(self.client.signal(task.id, "approve", {"by": "ana"}, id="s-1"))
+        self.assertFalse(self.client.signal(task.id, "approve", {"by": "bo"}, id="s-1"), "a repeat is dropped")
+        done = self._wait(task.id)
+        self.assertEqual(done.state, "succeeded")
+        self.assertEqual(done.result, {"by": "ana", "id": "s-1", "name": "approve", "at": True})
+        self.assertIsNone(done.awaiting_signal)
+        self.assertEqual((runs, len(charges)), ([1, 1], 1), "a wait is not a retry")
+        with self.assertRaises(ApiError) as err:
+            self.client.signal(task.id, "approve", id="s-2")
+        self.assertEqual((err.exception.status, err.exception.code), (409, "task_ended"))
+
+    def test_a_signal_sent_before_the_wait_is_taken_at_once(self):
+        gate = threading.Event()
+
+        def take(ctx):
+            gate.wait(5)
+            first = ctx.await_signal("first", "go", 0.5)
+            second = ctx.await_signal("second", "go", 0.5)
+            return [first.payload, second]
+
+        self.worker.on(self.queue, take)
+        self.worker.start()
+        task = self.client.submit(self.queue)
+        self.assertTrue(self.client.signal(task.id, "go", 7, id="early"))
+        self.assertTrue(self.client.signal(task.id, "other", 8, id="unrelated"))
+        gate.set()
+        done = self._wait(task.id)
+        self.assertEqual(done.result, [7, None], "the second wait timed out")
+
+    def test_a_wait_for_a_step_another_kind_recorded_fails(self):
+        def mixed(ctx):
+            ctx.sub_block("step", lambda key: {"wake_at_ms": 1})
+            return ctx.await_signal("step", "go", 1)
+
+        self.worker.on(self.queue, mixed)
+        self.worker.start()
+        done = self._wait(self.client.submit(self.queue).id)
+        self.assertEqual(done.state, "failed")
+        self.assertIn("not by a wait for a signal", done.error)
+        self.assertEqual(done.attempt, 1, "fatal: not retried")
+
+    def _wait_for(self, check, seconds=5):
+        until = time.monotonic() + seconds
+        while not check():
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.05)
+
     def _wait(self, task_id):
         until = time.monotonic() + 10
         while True:
@@ -281,10 +342,6 @@ class SdkTest(unittest.TestCase):
             with self.assertRaises(ApiError) as e:
                 Client(os.environ["ORCH_URL"], token="wrong").queues()
             self.assertEqual(e.exception.status, 401)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class SubmitBodyTest(unittest.TestCase):
@@ -390,3 +447,33 @@ class FailoverTest(unittest.TestCase):
             client.get(str(uuid.uuid4()))
         self.assertEqual(caught.exception.status, 404)
         self.assertEqual(client._current, 0)
+
+
+class SignalOutcomeTest(unittest.TestCase):
+    """Only a checkpoint that a wait for a signal recorded is read as one."""
+
+    def test_reads_only_what_a_wait_recorded(self):
+        from lightkeel.worker import _signal_outcome
+
+        got = {"id": "a", "name": "go", "payload": [1], "sent_at_ms": 5}
+        self.assertEqual(_signal_outcome({"signal": got}), (True, Signal("a", "go", [1], 5)))
+        self.assertEqual(_signal_outcome({"timed_out": True}), (True, None))
+        others = [
+            {"wake_at_ms": 1},
+            {"timed_out": False},
+            {"timed_out": 1},
+            {"signal": None},
+            {"signal": "go"},
+            {"signal": {"id": "a"}},
+            {"signal": got, "timed_out": True},
+            {},
+            [1],
+            "ok",
+            None,
+        ]
+        for other in others:
+            self.assertEqual(_signal_outcome(other), (False, None), other)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -31,8 +31,9 @@ func Fatal(err error) error { return &fatalError{err} }
 // ErrLeaseLost means that another worker may run the execution now. Return it.
 var ErrLeaseLost = errors.New("lease lost")
 
-// ErrSleeping comes from Execution.Sleep once the execution sleeps. Return it: the worker
-// then drops this attempt without reporting, and the handler runs again when the sleep is over.
+// ErrSleeping comes from Execution.Sleep once the execution sleeps, and from
+// Execution.AwaitSignal once it waits. Return it: the worker then drops this attempt without
+// reporting, and the handler runs again when the sleep or the wait is over.
 var ErrSleeping = errors.New("sleeping")
 
 type checkpoint struct {
@@ -218,6 +219,85 @@ func (e *Execution) Sleep(ctx context.Context, name string, d time.Duration) err
 		}
 		backoff *= 2
 	}
+}
+
+// AwaitSignal waits for a signal named signal, sent to this task with Client.Signal, for at
+// most timeout. It returns the signal, or nil if none came in time:
+//
+//	got, err := e.AwaitSignal(ctx, "approval", "approve", 24*time.Hour)
+//	if err != nil {
+//		return nil, err
+//	}
+//	if got == nil {
+//		return escalate(ctx)
+//	}
+//
+// A signal sent earlier is taken at once. Otherwise the orchestrator ends this attempt and
+// frees the worker, like Sleep: AwaitSignal returns ErrSleeping, return that from the
+// handler. The handler runs again from the start once a signal comes or the timeout passes,
+// also across restarts. The outcome is recorded under the step name (shared with sub-blocks
+// and sleeps), so when the handler runs again AwaitSignal returns it at once; each signal is
+// delivered once. The timeout counts from the first call. A task with a plan has one set of
+// signals, for all of its blocks.
+func (e *Execution) AwaitSignal(ctx context.Context, name, signal string, timeout time.Duration) (*Signal, error) {
+	for _, c := range e.Checkpoints {
+		if c.Name == name {
+			got, ok := signalOutcome(c.Output)
+			if !ok {
+				return nil, Fatal(fmt.Errorf("step %s was recorded by a sub-block or sleep, not by a wait for a signal", name))
+			}
+			return got, nil
+		}
+	}
+	body := map[string]any{"lease_token": e.FencingToken, "name": name, "signal": signal, "timeout_ms": max(timeout.Milliseconds(), 1)}
+	backoff := 100 * time.Millisecond
+	for try := 1; ; try++ {
+		var ack json.RawMessage
+		err := e.post(ctx, "await-signal", body, &ack)
+		if err == nil {
+			var waiting struct {
+				Waiting bool `json:"waiting"`
+			}
+			if json.Unmarshal(ack, &waiting) == nil && waiting.Waiting {
+				e.cancel(ErrSleeping)
+				return nil, ErrSleeping
+			}
+			got, ok := signalOutcome(ack)
+			if !ok {
+				return nil, fmt.Errorf("waiting for signal %s: unexpected answer", signal)
+			}
+			e.Checkpoints = append(e.Checkpoints, checkpoint{name, ack})
+			return got, nil
+		}
+		// Also a lost answer to an earlier try that started the wait.
+		if leaseLost(err) {
+			e.cancel(ErrLeaseLost)
+			return nil, ErrLeaseLost
+		}
+		if rejected(err) {
+			return nil, fatal(err, "waiting for signal "+signal)
+		}
+		if try == 5 || !sleep(ctx, backoff) {
+			return nil, fmt.Errorf("could not wait for signal %s: %w", signal, err)
+		}
+		backoff *= 2
+	}
+}
+
+// signalOutcome reads a checkpoint recorded by a wait for a signal: the signal, or nil for
+// a timeout. ok is false for a sub-block's output or a sleep's.
+func signalOutcome(raw json.RawMessage) (got *Signal, ok bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || len(fields) != 1 {
+		return nil, false
+	}
+	if s, has := fields["signal"]; has {
+		if json.Unmarshal(s, &got) != nil || got == nil {
+			return nil, false
+		}
+		return got, true
+	}
+	return nil, string(fields["timed_out"]) == "true"
 }
 
 func (e *Execution) post(ctx context.Context, action string, body, out any) error {

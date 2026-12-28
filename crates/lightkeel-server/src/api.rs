@@ -55,6 +55,8 @@ pub fn router_with_token(state: Arc<AppState>, token: Option<String>) -> Router 
         )
         .route("/v1/tasks/{id}", get(get_task))
         .route("/v1/tasks/{id}/cancel", post(cancel))
+        .route("/v1/tasks/{id}/signals", post(signal))
+        .route("/v1/tasks/{id}/await-signal", post(await_signal))
         .route("/v1/tasks/{id}/heartbeat", post(heartbeat))
         .route("/v1/tasks/{id}/complete", post(complete))
         .route("/v1/tasks/{id}/checkpoint", post(checkpoint))
@@ -206,6 +208,7 @@ fn status_of(e: &Error) -> (StatusCode, &'static str) {
         Error::Overloaded(_) => (StatusCode::TOO_MANY_REQUESTS, "overloaded"),
         // Not a refusal of the task: relays and bridges keep it and send it again later.
         Error::QueueClosed(_) => (StatusCode::SERVICE_UNAVAILABLE, "queue_closed"),
+        Error::Ended(_) => (StatusCode::CONFLICT, "task_ended"),
     }
 }
 
@@ -1171,6 +1174,52 @@ async fn cancel(
         }
         done => Ok(Json(done?)),
     }
+}
+
+/// Sends a signal to a task. Answers once it is durable: a worker that is down gets it when
+/// it runs the task again.
+async fn signal(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<TaskId>,
+    Json(body): Json<lightkeel_core::SignalRequest>,
+) -> ApiResult<Json<lightkeel_core::SignalAck>> {
+    let first = body.clone();
+    match st
+        .run_durable(move |inner, now| inner.sched.signal(id, first, now))
+        .await?
+    {
+        Err(Error::NotFound(_)) => {
+            // Waiting in the store: load it, then signal it.
+            let Some(item) = st.claim(id).await? else {
+                return Err(match st.stored_view(id).await? {
+                    Some(v) if v.state.is_terminal() => Error::Ended(id),
+                    _ => Error::NotFound(id),
+                }
+                .into());
+            };
+            Ok(Json(
+                st.run_durable(|inner, now| {
+                    inner.sched.page_in_one(item, now);
+                    inner.sched.signal(id, body, now)
+                })
+                .await??,
+            ))
+        }
+        done => Ok(Json(done?)),
+    }
+}
+
+/// Waits for a signal. Answers once the outcome is durable: the signal, a timeout, or the
+/// execution's lease has ended and it waits.
+async fn await_signal(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<TaskId>,
+    Json(body): Json<lightkeel_core::AwaitSignalRequest>,
+) -> ApiResult<Json<lightkeel_core::AwaitSignalAck>> {
+    let ack = st
+        .run_durable(|inner, now| inner.sched.await_signal(id, &body, now))
+        .await??;
+    Ok(Json(ack))
 }
 
 #[derive(Deserialize)]

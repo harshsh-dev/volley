@@ -3,8 +3,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use lightkeel_core::{
-    LeasedTask, Outcome, QueueConfig, QueueStats, ResourceConfig, ScheduleConfig, ScheduleView,
-    SubmitRequest, TaskId, TaskView,
+    AwaitSignalAck, AwaitSignalRequest, LeasedTask, Outcome, QueueConfig, QueueStats,
+    ResourceConfig, ScheduleConfig, ScheduleView, SignalAck, SignalRequest, SubmitRequest, TaskId,
+    TaskView,
 };
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{RequestBuilder, StatusCode};
@@ -485,6 +486,35 @@ impl Client {
             .send(self.http.post(self.url(&format!("/v1/tasks/{id}/cancel"))))
             .await?
             .1)
+    }
+
+    /// Sends a signal to a task: one with a plan (for all of its blocks), or without. Returns
+    /// once it is durable, so a handler waiting for it gets it even if its worker is down
+    /// now. Sending again with the same `id` is safe: the repeat is dropped, and `accepted`
+    /// is false. Refused with `task_ended` once the task has finished.
+    pub async fn signal(
+        &self,
+        id: TaskId,
+        signal: &SignalRequest,
+    ) -> Result<SignalAck, ClientError> {
+        let req = self
+            .http
+            .post(self.url(&format!("/v1/tasks/{id}/signals")))
+            .json(signal);
+        Ok(self.send(req).await?.1)
+    }
+
+    /// Waits for a signal: see [`crate::TaskContext::await_signal`].
+    pub(crate) async fn await_signal(
+        &self,
+        id: TaskId,
+        req: &AwaitSignalRequest,
+    ) -> Result<AwaitSignalAck, ClientError> {
+        let req = self
+            .http
+            .post(self.url(&format!("/v1/tasks/{id}/await-signal")))
+            .json(req);
+        Ok(self.send(req).await?.1)
     }
 
     pub(crate) async fn poll(

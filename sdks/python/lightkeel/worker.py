@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
-from .client import ApiError, Client, OrchestratorError
+from .client import ApiError, Client, OrchestratorError, Signal
 
 log = logging.getLogger("lightkeel")
 
@@ -33,9 +33,10 @@ class LeaseLost(Exception):
 
 
 class Sleeping(LeaseLost):
-    """Raised by :meth:`Context.sleep` once the execution sleeps. Let it pass through the
-    handler: the worker then drops this attempt without reporting, and the handler runs
-    again when the sleep is over."""
+    """Raised by :meth:`Context.sleep` once the execution sleeps, and by
+    :meth:`Context.await_signal` once it waits. Let it pass through the handler: the worker
+    then drops this attempt without reporting, and the handler runs again when the sleep or
+    the wait is over."""
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,19 @@ class Failure:
 
 def _outputs(v: Dict[str, Any]) -> Dict[str, Any]:
     return {c["name"]: c.get("output") for c in v.get("checkpoints") or []}
+
+
+def _signal_outcome(output: Any) -> Tuple[bool, Optional[Signal]]:
+    """What a checkpoint recorded by a wait for a signal holds: ``(True, signal)``, or
+    ``(True, None)`` for a timeout. ``(False, None)`` for a sub-block's output or a sleep's."""
+    if not isinstance(output, dict) or len(output) != 1:
+        return False, None
+    if isinstance(output.get("signal"), dict):
+        try:
+            return True, Signal._of(output["signal"])
+        except (KeyError, TypeError):
+            return False, None
+    return output.get("timed_out") is True, None
 
 
 class Context:
@@ -202,6 +216,57 @@ class Context:
             backoff *= 2
         self._lose()
         raise Sleeping()
+
+    def await_signal(self, name: str, signal: str, timeout: Union[float, timedelta]) -> Optional[Signal]:
+        """Waits for a signal named ``signal``, sent to this task with :meth:`Client.signal`,
+        for at most ``timeout`` (seconds, or a timedelta). Returns it, or None if none came in
+        time::
+
+            got = ctx.await_signal("approval", "approve", timedelta(days=1))
+            if got is None:
+                return escalate()
+            ship(got.payload)
+
+        A signal sent earlier is taken at once. Otherwise the orchestrator ends this attempt
+        and frees the worker, like :meth:`sleep`: this raises :class:`Sleeping`, let it pass.
+        The handler runs again from the start once a signal comes or the timeout passes, also
+        across restarts. The outcome is recorded under the step ``name`` (shared with
+        sub-blocks and sleeps), so when the handler runs again this returns it at once; each
+        signal is delivered once. The timeout counts from the first call. A task with a plan
+        has one set of signals, for all of its blocks.
+        """
+        if name in self._saved:
+            recorded, got = _signal_outcome(self._saved[name])
+            if not recorded:
+                raise FatalError(f"step {name} was recorded by a sub-block or sleep, not by a wait for a signal")
+            return got
+        if isinstance(timeout, timedelta):
+            timeout = timeout.total_seconds()
+        ms = max(1, round(timeout * 1000))
+        ack = self._await_signal_call(name, signal, ms)
+        if ack.get("waiting"):
+            self._lose()
+            raise Sleeping()
+        self._saved[name] = ack
+        return _signal_outcome(ack)[1]
+
+    def _await_signal_call(self, name: str, signal: str, ms: int) -> Dict[str, Any]:
+        backoff = 0.1
+        for last in (False, False, False, False, True):
+            try:
+                return self._post("await-signal", name=name, signal=signal, timeout_ms=ms)
+            except OrchestratorError as err:
+                # Also a lost answer to an earlier try that started the wait.
+                if isinstance(err, ApiError) and err.lease_lost:
+                    self._lose()
+                    raise LeaseLost() from err
+                if isinstance(err, ApiError) and err.rejected:
+                    raise FatalError(f"waiting for signal {signal} was refused: {err}") from err
+                if last:
+                    raise
+            time.sleep(backoff)
+            backoff *= 2
+        raise AssertionError("unreachable")
 
     def _lose(self) -> None:
         self._lost = True

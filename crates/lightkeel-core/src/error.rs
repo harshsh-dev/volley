@@ -16,4 +16,7 @@ pub enum Error {
     /// The queue refuses new tasks (it is being drained or was paused with `reject_submits`).
     #[error("queue {0} does not accept new tasks")]
     QueueClosed(String),
+    /// The task has finished, so it takes nothing more (a signal, say).
+    #[error("task {0} has finished")]
+    Ended(TaskId),
 }

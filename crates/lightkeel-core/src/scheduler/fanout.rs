@@ -459,7 +459,7 @@ impl Scheduler {
             .find(|g| g.name == group)
     }
 
-    fn lease_ms_of(&self, id: TaskId) -> Result<u64, Error> {
+    pub(super) fn lease_ms_of(&self, id: TaskId) -> Result<u64, Error> {
         let task = self.tasks.get(&id).ok_or(Error::NotFound(id))?;
         Ok(self
             .queues

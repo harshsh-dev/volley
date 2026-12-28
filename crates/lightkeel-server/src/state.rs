@@ -632,12 +632,15 @@ impl AppState {
                 | Event::QueueControlled { .. } => {
                     wake_pollers = true;
                 }
+                Event::Signalled { woke, .. } => wake_pollers |= *woke > 0,
                 Event::Started { .. }
                 | Event::Retrying { .. }
                 | Event::Checkpointed { .. }
                 | Event::TimedOut { .. }
                 | Event::Sleeping { .. }
-                | Event::Awaiting { .. } => {}
+                | Event::Awaiting { .. }
+                | Event::AwaitingSignal { .. }
+                | Event::SignalDelivered { .. } => {}
             }
         }
         drop(inner);
