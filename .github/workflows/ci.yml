@@ -231,7 +231,9 @@ jobs:
       - name: Versions match
         run: scripts/check_versions.sh
       - name: Rust crates
-        run: cargo publish --dry-run --locked -p lightkeel-core -p lightkeel-sdk
+        # Its own target folder: cargo never rebuilds a registry crate of the same version, so
+        # a cached build of this version's lightkeel-core, from before a change, would be used.
+        run: cargo publish --dry-run --locked --target-dir "$RUNNER_TEMP/package" -p lightkeel-core -p lightkeel-sdk
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
