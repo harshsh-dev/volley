@@ -243,11 +243,18 @@ class Context:
         if isinstance(timeout, timedelta):
             timeout = timeout.total_seconds()
         ms = max(1, round(timeout * 1000))
+        ack = self._await_signal_call(name, signal, ms)
+        if ack.get("waiting"):
+            self._lose()
+            raise Sleeping()
+        self._saved[name] = ack
+        return _signal_outcome(ack)[1]
+
+    def _await_signal_call(self, name: str, signal: str, ms: int) -> Dict[str, Any]:
         backoff = 0.1
         for last in (False, False, False, False, True):
             try:
-                ack = self._post("await-signal", name=name, signal=signal, timeout_ms=ms)
-                break
+                return self._post("await-signal", name=name, signal=signal, timeout_ms=ms)
             except OrchestratorError as err:
                 # Also a lost answer to an earlier try that started the wait.
                 if isinstance(err, ApiError) and err.lease_lost:
@@ -259,11 +266,7 @@ class Context:
                     raise
             time.sleep(backoff)
             backoff *= 2
-        if ack.get("waiting"):
-            self._lose()
-            raise Sleeping()
-        self._saved[name] = ack
-        return _signal_outcome(ack)[1]
+        raise AssertionError("unreachable")
 
     def _lose(self) -> None:
         self._lost = True
