@@ -66,7 +66,8 @@ Activities can stay as they are; the workflow class becomes a plan.
 | Starting a workflow later | `new TaskOptions().delayMs(...)`, or `block("x").delayMs(...)` |
 | Schedules (cron) | `PUT /v1/schedules/{name}` over HTTP, with catch-up and overlap policies; [schedules](../../docs/SCHEDULES.md) |
 
-Not available yet: signals and queries, child workflows, and choosing
+Not available yet: waiting for a [signal](../../docs/SIGNALS.md) in a handler (send them over
+HTTP; the Rust SDK waits for them), child workflows, and choosing
 the next step from a result. A plan is fixed when it is
 submitted. A handler can branch inside one block, or submit another task. Leave workflows that depend
 on these in Temporal for now.

@@ -16,6 +16,7 @@ HTTP and JSON, version 1.
 | `POST /v1/tasks:batch` | Submit up to 1,000 tasks (`{"tasks": [...]}`), with a result per task. See [batch, outbox and Kafka](OUTBOX.md) |
 | `GET /v1/tasks/{id}` | Task status and result |
 | `POST /v1/tasks/{id}/cancel` | Cancel |
+| `POST /v1/tasks/{id}/signals` | Send a [signal](SIGNALS.md) (`id`, `name`, `payload`); a repeated `id` is dropped, answers after commit |
 | `GET /v1/queues/{name}/failed` | Tasks that failed for good, with what they were submitted with (`since_ms`, `until_ms`, `error`, `replayed`, `limit`, `after`). See [dead letters](DEAD_LETTERS.md) |
 | `POST /v1/tasks/{id}/replay` | Run a failed task again as a new task |
 | `POST /v1/queues/{name}/failed:replay` | Replay the failed tasks matching a filter; `"dry_run": true` only lists them |
@@ -24,6 +25,7 @@ HTTP and JSON, version 1.
 | `POST /v1/tasks/{id}/heartbeat` | Extend a lease; returns `cancel_requested` |
 | `POST /v1/tasks/{id}/checkpoint` | Save a completed sub-block (`lease_token`, `name`, `output`); answers after commit |
 | `POST /v1/tasks/{id}/sleep` | Sleep durably (`lease_token`, `name`, `duration_ms`); ends the lease, answers after commit |
+| `POST /v1/tasks/{id}/await-signal` | Wait for a signal (`lease_token`, `name`, `signal`, `timeout_ms`); returns it, `timed_out`, or `waiting` with the lease ended |
 | `POST /v1/tasks/{id}/spawn` | Start child tasks (`lease_token`, `group`, `start`, `children`, `on_parent_close`); idempotent by number, answers after commit |
 | `POST /v1/tasks/{id}/await` | Wait for a group of children (`lease_token`, `group`, `join`, `on_failure`); returns the group, or ends the lease until its join is decided |
 | `GET /v1/tasks/{id}/children` | The children of one group, in spawn order (`group`, `start`, `limit`) |

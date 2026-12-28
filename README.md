@@ -12,7 +12,7 @@ and a task it has accepted survives crashes.
 <sub>Durable submits in batches of 1,000, with the server and its PostgreSQL each limited to 2 CPU and 2 GB: 58,848 tasks/s sustained over 75 s. [Setup and every run](docs/benchmarks.md).</sub>
 
 - **Limits that hold.** At most N tasks of a queue run at once, per key in arrival order, with rate limits toward the APIs you call.
-- **Workflows.** Steps in sequence or in parallel, fan-out to thousands of children, and [`on_failure`](docs/BLOCKS.md#when-a-task-fails-on_failure) cleanup. A retry resumes after the last completed step. [Cron schedules](docs/SCHEDULES.md) in any time zone.
+- **Workflows.** Steps in sequence or in parallel, fan-out to thousands of children, and [`on_failure`](docs/BLOCKS.md#when-a-task-fails-on_failure) cleanup. A retry resumes after the last completed step. [Cron schedules](docs/SCHEDULES.md) in any time zone. [Signals](docs/SIGNALS.md) to tasks that wait for an approval or an event.
 - **Survives crashes.** An accepted task is in PostgreSQL. A dead worker's task goes to another one, and a standby takes over within a second.
 - **Visible.** Metrics, traces, and a page per workflow with its timeline and logs.
 
@@ -91,12 +91,12 @@ One run each, on one laptop. Method and caveats: [comparison](docs/COMPARISON.md
 
 [How it works](docs/CONCEPTS.md) · [Configuration](docs/CONFIGURATION.md) · [HTTP API](docs/API.md) ·
 [Workflows](docs/BLOCKS.md) · [Retries](docs/RETRY_POLICY.md) · [Rate limits](docs/RATE_LIMITS.md) ·
-[Schedules](docs/SCHEDULES.md) · [Queue controls](docs/QUEUE_CONTROLS.md) · [Dead letters](docs/DEAD_LETTERS.md) ·
+[Schedules](docs/SCHEDULES.md) · [Signals](docs/SIGNALS.md) · [Queue controls](docs/QUEUE_CONTROLS.md) · [Dead letters](docs/DEAD_LETTERS.md) ·
 [Batch, outbox and Kafka](docs/OUTBOX.md) · [Large backlogs](docs/PAGING.md) · [Failover](docs/FAILOVER.md) ·
 [Workflow pages](docs/WORKFLOW_UI.md)
 
 Before 1.0 the API may still change. For now: one active server per database (plus standbys), and child tasks
-in the Rust SDK only. Next steps: [development plan](docs/DEVELOPMENT_PLAN.md).
+and waiting for signals in the Rust SDK only. Next steps: [development plan](docs/DEVELOPMENT_PLAN.md).
 
 ## Contributing and license
 

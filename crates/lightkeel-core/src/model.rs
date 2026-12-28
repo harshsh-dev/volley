@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::plan::{BlockState, NodeStatus, Step};
+use crate::signal::{Inbox, Signal, TaskSignals};
 
 /// Identifier of a task. Stable across retries.
 pub type TaskId = Uuid;
@@ -342,6 +343,13 @@ pub struct TaskView {
     /// For an execution that spawned child tasks: its groups of children.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<ChildGroup>,
+    /// Signals sent to the task and not yet delivered. A task with a plan holds them for
+    /// all of its blocks. Delivered ones are in the checkpoints of the executions they went to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<Signal>,
+    /// The signal a sleeping execution waits for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting_signal: Option<String>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
@@ -391,6 +399,8 @@ impl KeyRecord {
             finished_at_ms: Some(self.finished_at_ms),
             spawned_by: None,
             children: Vec::new(),
+            signals: Vec::new(),
+            awaiting_signal: None,
         }
     }
 }
@@ -569,6 +579,9 @@ pub struct TaskRecord {
     /// For an execution that spawned child tasks: its groups of children.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<ChildGroup>,
+    /// Its inbox and what it waits for; `None` without either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signals: Option<TaskSignals>,
 }
 
 /// Most children one spawn call may create. A larger fan-out is sent in several calls,
@@ -813,6 +826,9 @@ pub struct GraphRecord {
     /// For a child task: the execution that spawned it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawned_by: Option<SpawnedBy>,
+    /// Signals sent to the task, for all of its blocks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<Inbox>,
 }
 
 /// A state change the scheduler asks the store to persist. Applied in order.

@@ -97,6 +97,27 @@ pub fn log(event: &Event) {
             group = %group,
             "the activity waits for its children; no worker is held"
         ),
+        Event::AwaitingSignal { run, queue, signal } => activity!(
+            info,
+            run,
+            queue,
+            "waiting_for_signal",
+            signal = %signal,
+            "the activity waits for a signal; no worker is held"
+        ),
+        Event::SignalDelivered {
+            run,
+            queue,
+            signal,
+            timed_out,
+        } => activity!(
+            info,
+            run,
+            queue,
+            if *timed_out { "signal_timed_out" } else { "signal_received" },
+            signal = %signal,
+            "the activity's wait for a signal ended"
+        ),
         Event::Joined {
             run,
             queue,
@@ -170,6 +191,7 @@ pub fn log(event: &Event) {
         Event::Started { .. }
         | Event::Requeued { .. }
         | Event::Checkpointed { .. }
+        | Event::Signalled { .. }
         | Event::PagedIn { .. } => {}
     }
 }

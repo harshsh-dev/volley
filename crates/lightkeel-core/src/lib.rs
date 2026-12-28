@@ -8,6 +8,7 @@ pub mod plan;
 pub mod ratelimit;
 pub mod schedule;
 pub mod scheduler;
+pub mod signal;
 mod validate;
 
 pub use error::Error;
@@ -16,6 +17,10 @@ pub use plan::{BlockSpec, BlockState, Join, NodeStatus, OnFailure, ParallelSpec,
 pub use ratelimit::{LimitMode, RateLimit, ResourceConfig};
 pub use schedule::{CatchUp, Overlap, Schedule, ScheduleConfig, ScheduleView};
 pub use scheduler::{CheckpointAck, Event, HeartbeatAck, RunRef, Scheduler, child_id_of};
+pub use signal::{
+    AwaitSignalAck, AwaitSignalRequest, Inbox, MAX_SIGNAL_ID_LEN, MAX_SIGNALS, Signal, SignalAck,
+    SignalRequest, SignalWait, TaskSignals,
+};
 
 #[cfg(test)]
 mod dead_letter_tests;
@@ -35,5 +40,7 @@ mod rate_tests;
 mod retry_policy_tests;
 #[cfg(test)]
 mod schedule_tests;
+#[cfg(test)]
+mod signal_tests;
 #[cfg(test)]
 mod tests;

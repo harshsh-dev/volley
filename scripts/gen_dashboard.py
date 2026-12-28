@@ -168,6 +168,17 @@ panels += [
     ], 12, y, desc="Each run is an ordinary task on its queue"),
 ]
 y += 8
+panels.append(row("Signals", y)); y += 1
+panels += [
+    ts("Signals per minute by outcome", [
+        ('sum by (outcome) (increase(lightkeel_signals_total{queue=~"$queue"}[1m]))', "{{outcome}}"),
+    ], 0, y, stack=True,
+       desc="sent: taken by a task; delivered: a wait got one; timed_out: a wait ended without one"),
+    ts("Signal waits timed out per hour by queue", [
+        ('sum by (queue) (increase(lightkeel_signals_total{queue=~"$queue", outcome="timed_out"}[1h]))', "{{queue}}"),
+    ], 12, y, desc="Handlers that waited for a signal and got none in time"),
+]
+y += 8
 panels.append(ts("Tasks held in orchestrator memory", [("lightkeel_tasks_in_memory", "tasks")], 0, y, w=24, h=6,
                  desc="Includes finished tasks within retention"))
 

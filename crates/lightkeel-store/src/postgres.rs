@@ -175,6 +175,9 @@ fn record_from_row(row: &PgRow) -> Result<TaskRecord, StoreError> {
             .try_get::<Option<Json<Vec<lightkeel_core::ChildGroup>>>, _>("children")?
             .map(|j| j.0)
             .unwrap_or_default(),
+        signals: row
+            .try_get::<Option<Json<lightkeel_core::TaskSignals>>, _>("signals")?
+            .map(|j| j.0),
     })
 }
 
@@ -210,6 +213,7 @@ struct Columns {
     retry: Vec<Option<String>>,
     spawned_by: Vec<Option<String>>,
     children: Vec<Option<String>>,
+    signals: Vec<Option<String>>,
     /// For new rows only: held in memory.
     resident: Vec<bool>,
 }
@@ -267,6 +271,12 @@ impl Columns {
                 .then(|| serde_json::to_string(&r.children).ok())
                 .flatten(),
         );
+        self.signals.push(
+            r.signals
+                .as_ref()
+                .filter(|s| !s.is_empty())
+                .and_then(|s| serde_json::to_string(s).ok()),
+        );
     }
 }
 
@@ -275,23 +285,24 @@ INSERT INTO lightkeel_tasks (
     id, queue, state, payload, concurrency_key, idempotency_key, priority, attempt, max_attempts,
     seq, created_at_ms, start_deadline_ms, retry_at_ms, lease_token, lease_expires_ms,
     cancel_requested, result, error, trace_context, finished_at_ms, parent_id, block, checkpoints,
-    idempotency_ttl_ms, timeouts, wake_at_ms, resident, retry, spawned_by, children, updated_at)
+    idempotency_ttl_ms, timeouts, wake_at_ms, resident, retry, spawned_by, children, signals,
+    updated_at)
 SELECT id, queue, state, payload::jsonb, concurrency_key, idempotency_key, priority, attempt,
     max_attempts, seq, created_at_ms, start_deadline_ms, retry_at_ms, lease_token, lease_expires_ms,
     cancel_requested, result::jsonb, error, trace_context, finished_at_ms, parent_id, block,
     checkpoints::jsonb, idempotency_ttl_ms, timeouts::jsonb, wake_at_ms, resident, retry::jsonb,
-    spawned_by::jsonb, children::jsonb, now()
+    spawned_by::jsonb, children::jsonb, signals::jsonb, now()
 FROM UNNEST(
     $1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::smallint[],
     $8::int[], $9::int[], $10::bigint[], $11::bigint[], $12::bigint[], $13::bigint[],
     $14::bigint[], $15::bigint[], $16::bool[], $17::text[], $18::text[], $19::text[], $20::bigint[],
     $21::uuid[], $22::text[], $23::text[], $24::bigint[], $25::text[],
-    $26::bigint[], $27::bool[], $28::text[], $29::text[], $30::text[]
+    $26::bigint[], $27::bool[], $28::text[], $29::text[], $30::text[], $31::text[]
 ) AS u(id, queue, state, payload, concurrency_key, idempotency_key, priority, attempt,
     max_attempts, seq, created_at_ms, start_deadline_ms, retry_at_ms, lease_token,
     lease_expires_ms, cancel_requested, result, error, trace_context, finished_at_ms,
     parent_id, block, checkpoints, idempotency_ttl_ms, timeouts, wake_at_ms, resident, retry,
-    spawned_by, children)
+    spawned_by, children, signals)
 ON CONFLICT (id) DO UPDATE SET
     state = EXCLUDED.state,
     attempt = EXCLUDED.attempt,
@@ -307,6 +318,7 @@ ON CONFLICT (id) DO UPDATE SET
     timeouts = EXCLUDED.timeouts,
     wake_at_ms = EXCLUDED.wake_at_ms,
     children = EXCLUDED.children,
+    signals = EXCLUDED.signals,
     updated_at = now()
 ";
 
@@ -743,6 +755,7 @@ impl Store for PgStore {
                 .bind(&cols.retry)
                 .bind(&cols.spawned_by)
                 .bind(&cols.children)
+                .bind(&cols.signals)
                 .execute(&mut *tx)
                 .await?;
         }

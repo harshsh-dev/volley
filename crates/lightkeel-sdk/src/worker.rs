@@ -5,8 +5,9 @@ use std::time::Duration;
 use std::collections::HashMap;
 
 use lightkeel_core::{
-    AwaitRequest, ChildGroup, Failure, Join, LeasedTask, MAX_SPAWN_BATCH, OnFailure, Outcome,
-    ParentClose, SpawnRequest, SubmitRequest, TaskId, TaskView,
+    AwaitRequest, AwaitSignalAck, AwaitSignalRequest, ChildGroup, Failure, Join, LeasedTask,
+    MAX_SPAWN_BATCH, OnFailure, Outcome, ParentClose, Signal, SpawnRequest, SubmitRequest, TaskId,
+    TaskView,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -162,6 +163,77 @@ impl TaskContext {
                         )));
                     }
                     tracing::warn!(%err, sleep = name, "sleep failed; retrying");
+                    tokio::time::sleep(backoff).await;
+                    backoff *= 2;
+                }
+            }
+        }
+    }
+
+    /// Waits for a signal named `signal`, sent to this task with [`crate::Client::signal`],
+    /// for at most `timeout`. Returns it, or `None` if none came in time:
+    ///
+    /// ```ignore
+    /// match ctx.await_signal("approval", "approve", Duration::from_secs(86_400)).await? {
+    ///     Some(signal) => approve(signal.payload).await?,
+    ///     None => escalate().await?,
+    /// }
+    /// ```
+    ///
+    /// A signal sent earlier is taken at once. Otherwise the orchestrator ends this attempt's
+    /// lease and frees the worker, like [`Self::sleep`]: return the error with `?`, and the
+    /// handler runs again from the start once a signal comes or the timeout passes, also
+    /// across restarts. The outcome is recorded under the step `name` (shared with sub-blocks
+    /// and sleeps), so when the handler runs again this call returns it at once; each signal
+    /// is delivered once. The timeout counts from the first call. A task with a plan has one
+    /// set of signals, for all of its blocks.
+    pub async fn await_signal(
+        &mut self,
+        name: &str,
+        signal: &str,
+        timeout: Duration,
+    ) -> Result<Option<Signal>, HandlerError> {
+        if let Some(saved) = self.checkpoints.get(name) {
+            let ack = AwaitSignalAck::from_checkpoint(saved).ok_or_else(|| {
+                HandlerError::fatal(format!(
+                    "step {name} was recorded by a sub-block or sleep, not by a wait for a signal"
+                ))
+            })?;
+            return Ok(ack.signal);
+        }
+        let req = AwaitSignalRequest {
+            lease_token: self.fencing_token,
+            name: name.to_owned(),
+            signal: signal.to_owned(),
+            timeout_ms: u64::try_from(timeout.as_millis())
+                .unwrap_or(u64::MAX)
+                .max(1),
+        };
+        let mut backoff = Duration::from_millis(100);
+        let mut tries = 0;
+        loop {
+            match self.client.await_signal(self.id, &req).await {
+                Ok(ack) if ack.waiting => return Err(HandlerError::sleeping()),
+                Ok(ack) => {
+                    let value = serde_json::to_value(&ack).unwrap_or_default();
+                    self.checkpoints.insert(name.to_owned(), value);
+                    return Ok(ack.signal);
+                }
+                // A lost answer to an earlier try that started the wait also ends up here.
+                Err(err) if err.is_lease_lost() => return Err(HandlerError::lease_lost()),
+                Err(err) if err.is_rejected() => {
+                    return Err(HandlerError::fatal(format!(
+                        "waiting for signal {signal} was rejected: {err}"
+                    )));
+                }
+                Err(err) => {
+                    tries += 1;
+                    if tries >= 5 {
+                        return Err(HandlerError::retryable(format!(
+                            "could not wait for signal {signal}: {err}"
+                        )));
+                    }
+                    tracing::warn!(%err, signal, "waiting for a signal failed; retrying");
                     tokio::time::sleep(backoff).await;
                     backoff *= 2;
                 }
