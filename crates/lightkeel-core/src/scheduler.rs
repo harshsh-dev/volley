@@ -115,6 +115,11 @@ pub enum Event {
         run: RunRef,
         queue: String,
     },
+    /// An entry of the side-effect ledger moved to `state`.
+    Effect {
+        resource: String,
+        state: crate::effect::EffectState,
+    },
     /// An attempt that timed out has stopped, so its retry may start: its worker said so
     /// (`confirmed`), or `lease_ms` passed after its last heartbeat. `waited` is how long the
     /// retry waited for it.
@@ -741,6 +746,8 @@ pub struct Scheduler {
     /// Idempotency keys of tasks written only to the store, until the store has them:
     /// (queue, key, has a plan) to (submit number, the task as submitted).
     pending_paged: HashMap<ArchivedKey, (u64, Box<TaskView>)>,
+    /// The side-effect ledger.
+    effects: crate::effect::Ledger,
 }
 
 type ArchivedKey = (String, String, bool);
@@ -1128,6 +1135,7 @@ impl Scheduler {
             paged_out: Vec::new(),
             dead_letters: Vec::new(),
             pending_paged: HashMap::new(),
+            effects: crate::effect::Ledger::default(),
         }
     }
 
@@ -3274,6 +3282,7 @@ impl Scheduler {
     /// Housekeeping: expires leases and start deadlines, starts due retries and
     /// forgets finished tasks past retention. Call every few hundred milliseconds.
     pub fn tick(&mut self, now: Instant) {
+        self.effects.expire(self.clock.ms_of(now));
         // Expired leases: release the permit, retry or fail.
         while let Some(&(at, token, id)) = self.leases.first() {
             if at > now {
@@ -3508,6 +3517,10 @@ impl Scheduler {
                 + self.dirty_graphs.len()
                 + self.deleted_graphs.len(),
         );
+        out.extend(self.effects.drain().into_iter().map(|e| match e {
+            Ok(record) => Change::UpsertEffect(Box::new(record)),
+            Err((resource, key)) => Change::DeleteEffect(resource, key),
+        }));
         for name in std::mem::take(&mut self.dirty_resources) {
             if let Some(r) = self.resources.get(&name) {
                 out.push(Change::UpsertResource {
@@ -3985,4 +3998,136 @@ fn unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The side-effect ledger (see [`crate::effect`]).
+impl Scheduler {
+    /// How long an entry is kept after its last change; one whose outcome is unknown is kept
+    /// until it is decided.
+    pub fn set_effect_retention(&mut self, retention: Duration) {
+        self.effects.set_retention(duration_ms(retention));
+    }
+
+    /// The attempt `token` of execution `id` is about to call `resource` for the occurrence
+    /// `key`. Says whether it may, or what came of an earlier call.
+    pub fn effect_begin(
+        &mut self,
+        id: TaskId,
+        token: u64,
+        resource: &str,
+        key: &str,
+        now: Instant,
+    ) -> Result<crate::effect::EffectBegun, Error> {
+        let attempt = self.running_task_mut(id, token)?.attempt;
+        let who = crate::effect::Owner {
+            task_id: id,
+            attempt,
+            lease_token: token,
+        };
+        let now_ms = self.clock.ms_of(now);
+        let tasks = &self.tasks;
+        let live = |task: TaskId, token: u64| {
+            tasks
+                .get(&task)
+                .is_some_and(|t| t.state == TaskState::Running && t.lease_token == Some(token))
+        };
+        let before = self
+            .effects
+            .get(resource, key)
+            .map(|e| (e.state, e.lease_token));
+        let begun = self.effects.begin(resource, key, who, now_ms, live)?;
+        if begun.call && before != Some((crate::effect::EffectState::NotSent, token)) {
+            self.events.push(Event::Effect {
+                resource: resource.to_owned(),
+                state: crate::effect::EffectState::NotSent,
+            });
+        }
+        Ok(begun)
+    }
+
+    /// The request is about to go out. Needs the lease.
+    pub fn effect_sending(
+        &mut self,
+        id: TaskId,
+        token: u64,
+        resource: &str,
+        key: &str,
+        now: Instant,
+    ) -> Result<(), Error> {
+        let attempt = self.running_task_mut(id, token)?.attempt;
+        let who = crate::effect::Owner {
+            task_id: id,
+            attempt,
+            lease_token: token,
+        };
+        let was = self.effects.get(resource, key).map(|e| e.state);
+        self.effects
+            .sending(resource, key, who, self.clock.ms_of(now))?;
+        if was != Some(crate::effect::EffectState::SentUnknown) {
+            self.events.push(Event::Effect {
+                resource: resource.to_owned(),
+                state: crate::effect::EffectState::SentUnknown,
+            });
+        }
+        Ok(())
+    }
+
+    /// Records what came of the call. Only the attempt that made it may, also once its
+    /// lease is gone: a late answer is still the truth.
+    pub fn effect_decide(
+        &mut self,
+        id: TaskId,
+        token: u64,
+        resource: &str,
+        key: &str,
+        decided: crate::effect::EffectOutcome,
+        now: Instant,
+    ) -> Result<(), Error> {
+        let crate::effect::EffectOutcome { state, outcome } = decided;
+        let who = crate::effect::Owner {
+            task_id: id,
+            attempt: 0,
+            lease_token: token,
+        };
+        let was = self.effects.get(resource, key).map(|e| e.state);
+        self.effects
+            .decide(resource, key, who, state, outcome, self.clock.ms_of(now))?;
+        if was != Some(state) {
+            self.events.push(Event::Effect {
+                resource: resource.to_owned(),
+                state,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn effect(&self, resource: &str, key: &str) -> Option<crate::effect::EffectRecord> {
+        self.effects.get(resource, key).cloned()
+    }
+
+    /// Entries in (resource, key) order, after `after`, at most `limit`.
+    pub fn effects(
+        &self,
+        resource: Option<&str>,
+        state: Option<crate::effect::EffectState>,
+        after: Option<(&str, &str)>,
+        limit: usize,
+    ) -> Vec<crate::effect::EffectRecord> {
+        self.effects.list(resource, state, after, limit)
+    }
+
+    /// Per resource: entries in each state, and the oldest unknown outcome.
+    pub fn effect_stats(&self) -> BTreeMap<String, crate::effect::EffectStats> {
+        self.effects.stats()
+    }
+
+    /// Entries held.
+    pub fn effect_count(&self) -> usize {
+        self.effects.len()
+    }
+
+    /// After a restart, from the store.
+    pub fn restore_effect(&mut self, record: crate::effect::EffectRecord) {
+        self.effects.restore(record);
+    }
 }

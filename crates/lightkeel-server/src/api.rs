@@ -61,6 +61,11 @@ pub fn router_with_token(state: Arc<AppState>, token: Option<String>) -> Router 
         .route("/v1/tasks/{id}/stopped", post(stopped))
         .route("/v1/tasks/{id}/complete", post(complete))
         .route("/v1/tasks/{id}/checkpoint", post(checkpoint))
+        .route("/v1/tasks/{id}/effects", post(effect_begin))
+        .route("/v1/tasks/{id}/effects/sending", post(effect_sending))
+        .route("/v1/tasks/{id}/effects/outcome", post(effect_outcome))
+        .route("/v1/effects", get(list_effects))
+        .route("/v1/effects/{resource}/{key}", get(get_effect))
         .route("/v1/tasks/{id}/sleep", post(sleep))
         .route(
             "/v1/tasks/{id}/spawn",
@@ -210,6 +215,8 @@ fn status_of(e: &Error) -> (StatusCode, &'static str) {
         // Not a refusal of the task: relays and bridges keep it and send it again later.
         Error::QueueClosed(_) => (StatusCode::SERVICE_UNAVAILABLE, "queue_closed"),
         Error::Ended(_) => (StatusCode::CONFLICT, "task_ended"),
+        Error::EffectBusy(_) => (StatusCode::CONFLICT, "effect_busy"),
+        Error::EffectConflict(_) => (StatusCode::CONFLICT, "effect_conflict"),
     }
 }
 
@@ -1337,6 +1344,135 @@ async fn stopped(
 }
 
 #[derive(Deserialize)]
+struct EffectBody {
+    lease_token: u64,
+    resource: String,
+    key: String,
+}
+
+/// The attempt is about to call an outside system for one business occurrence: records it
+/// as `not_sent`, or says what came of an earlier call (see `lightkeel_core::effect`).
+async fn effect_begin(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<TaskId>,
+    Json(body): Json<EffectBody>,
+) -> ApiResult<Json<lightkeel_core::EffectBegun>> {
+    let begun = st.run(|inner, now| {
+        inner
+            .sched
+            .effect_begin(id, body.lease_token, &body.resource, &body.key, now)
+    })?;
+    Ok(Json(begun))
+}
+
+/// The request is about to go out. Answers after commit: only then may the worker send it.
+async fn effect_sending(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<TaskId>,
+    Json(body): Json<EffectBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    st.run_durable(|inner, now| {
+        inner
+            .sched
+            .effect_sending(id, body.lease_token, &body.resource, &body.key, now)
+    })
+    .await??;
+    Ok(Json(serde_json::json!({})))
+}
+
+#[derive(Deserialize)]
+struct EffectOutcomeBody {
+    lease_token: u64,
+    resource: String,
+    key: String,
+    #[serde(flatten)]
+    decided: lightkeel_core::EffectOutcome,
+}
+
+/// What came of the call: `confirmed`, `rejected`, or `not_sent` when nothing went out.
+async fn effect_outcome(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<TaskId>,
+    Json(body): Json<EffectOutcomeBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    st.run(|inner, now| {
+        inner.sched.effect_decide(
+            id,
+            body.lease_token,
+            &body.resource,
+            &body.key,
+            body.decided,
+            now,
+        )
+    })?;
+    Ok(Json(serde_json::json!({})))
+}
+
+#[derive(Deserialize)]
+struct EffectQuery {
+    resource: Option<String>,
+    state: Option<String>,
+    limit: Option<usize>,
+    after_resource: Option<String>,
+    after_key: Option<String>,
+}
+
+/// Most entries one page of `GET /v1/effects` returns.
+const MAX_EFFECT_PAGE: usize = 1_000;
+
+/// The side-effect ledger, in (resource, key) order, a page at a time.
+async fn list_effects(
+    State(st): State<Arc<AppState>>,
+    Query(q): Query<EffectQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let state = match q.state.as_deref() {
+        None => None,
+        Some(s) => Some(lightkeel_core::EffectState::parse(s).ok_or_else(|| {
+            Error::Invalid(format!(
+                "state is not_sent, sent_unknown, confirmed or rejected, not {s}"
+            ))
+        })?),
+    };
+    let limit = q.limit.unwrap_or(100).clamp(1, MAX_EFFECT_PAGE);
+    let after = match (&q.after_resource, &q.after_key) {
+        (Some(r), Some(k)) => Some((r.as_str(), k.as_str())),
+        (None, None) => None,
+        _ => {
+            return Err(Error::Invalid("after_resource and after_key go together".into()).into());
+        }
+    };
+    let effects = st.run(|inner, _| {
+        inner
+            .sched
+            .effects(q.resource.as_deref(), state, after, limit)
+    });
+    let next = (effects.len() == limit)
+        .then(|| effects.last())
+        .flatten()
+        .map(|e| serde_json::json!({ "after_resource": e.resource, "after_key": e.key }));
+    Ok(Json(
+        serde_json::json!({ "effects": effects, "next": next }),
+    ))
+}
+
+async fn get_effect(
+    State(st): State<Arc<AppState>>,
+    Path((resource, key)): Path<(String, String)>,
+) -> Response {
+    match st.run(|inner, _| inner.sched.effect(&resource, &key)) {
+        Some(e) => Json(e).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": {
+                "code": "not_found",
+                "message": format!("no effect {resource}/{key}"),
+            }})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
 struct CheckpointBody {
     lease_token: u64,
     name: String,
@@ -1562,6 +1698,9 @@ async fn poll(State(st): State<Arc<AppState>>, Json(body): Json<PollBody>) -> Js
 const MIN_RATE_SLEEP: Duration = Duration::from_millis(1);
 
 async fn metrics(State(st): State<Arc<AppState>>) -> impl IntoResponse {
+    let effects = st.run(|inner, _| inner.sched.effect_stats());
+    st.metrics
+        .set_effect_stats(&effects, crate::schedule::unix_ms());
     (
         [("content-type", "text/plain; version=0.0.4")],
         st.metrics.render(),

@@ -25,6 +25,11 @@ HTTP and JSON, version 1.
 | `POST /v1/workers/poll` | Long-poll for up to `max_tasks` (credits) tasks |
 | `POST /v1/tasks/{id}/heartbeat` | Extend a lease; returns `cancel_requested` |
 | `POST /v1/tasks/{id}/stopped` | Say that the handler of this attempt (`lease_token`) has stopped without an outcome: its retry need not wait for the lease to run out. See [one attempt at a time](BLOCKS.md#timeouts) |
+| `POST /v1/tasks/{id}/effects` | Record a call to an outside system before it is made (`lease_token`, `resource`, `key`); says whether to make it. See [side effects](EFFECTS.md) |
+| `POST /v1/tasks/{id}/effects/sending` | The call's request is about to go out; answers after commit |
+| `POST /v1/tasks/{id}/effects/outcome` | What came of the call: `confirmed`, `rejected` or `not_sent`, with an `outcome` to save |
+| `GET /v1/effects` | The side-effect ledger (`resource`, `state`, `limit`, `after_resource`, `after_key`) |
+| `GET /v1/effects/{resource}/{key}` | One entry of the ledger |
 | `POST /v1/tasks/{id}/checkpoint` | Save a completed sub-block (`lease_token`, `name`, `output`); answers after commit |
 | `POST /v1/tasks/{id}/sleep` | Sleep durably (`lease_token`, `name`, `duration_ms`); ends the lease, answers after commit |
 | `POST /v1/tasks/{id}/await-signal` | Wait for a signal (`lease_token`, `name`, `signal`, `timeout_ms`); returns it, `timed_out`, or `waiting` with the lease ended |

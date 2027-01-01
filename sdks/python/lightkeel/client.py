@@ -418,6 +418,16 @@ class Client:
         """The task's current state. Finished tasks are kept for a limited time."""
         return Task._of(self._call("GET", f"/v1/tasks/{quote(task_id, safe='')}"))
 
+    def effect(self, resource: str, key: str) -> Optional[Dict[str, Any]]:
+        """One entry of the side-effect ledger, or None: ``state`` (``not_sent``,
+        ``sent_unknown``, ``confirmed``, ``rejected``), ``task_id``, ``outcome`` and times."""
+        try:
+            return self._call("GET", f"/v1/effects/{quote(resource, safe='')}/{quote(key, safe='')}")
+        except ApiError as err:
+            if err.status == 404:
+                return None
+            raise
+
     def tasks(
         self,
         *,

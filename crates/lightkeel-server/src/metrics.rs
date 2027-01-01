@@ -44,6 +44,9 @@ pub struct Metrics {
     paged_in: IntCounterVec,
     wake_lag: HistogramVec,
     stop_wait: HistogramVec,
+    effects: IntCounterVec,
+    effects_held: IntGaugeVec,
+    effect_oldest_unknown: IntGaugeVec,
     tasks_in_memory: IntGauge,
     leader: IntGauge,
     task_graphs_finished: IntCounterVec,
@@ -129,6 +132,17 @@ fn counter(
 
 fn gauge(registry: &Registry, name: &str, help: &str) -> Result<IntGaugeVec, prometheus::Error> {
     let g = IntGaugeVec::new(Opts::new(name, help), &["queue"])?;
+    registry.register(Box::new(g.clone()))?;
+    Ok(g)
+}
+
+fn gauge_with(
+    registry: &Registry,
+    name: &str,
+    help: &str,
+    labels: &[&str],
+) -> Result<IntGaugeVec, prometheus::Error> {
+    let g = IntGaugeVec::new(Opts::new(name, help), labels)?;
     registry.register(Box::new(g.clone()))?;
     Ok(g)
 }
@@ -285,6 +299,24 @@ impl Metrics {
                 "How long a retry after a timeout waited for the attempt before it to stop",
                 &["queue"],
             )?,
+            effects: counter(
+                &r,
+                "effects_total",
+                "Side effects moved to a state: not_sent (recorded before the call), sent_unknown (the request went out), confirmed, rejected",
+                &["resource", "state"],
+            )?,
+            effects_held: gauge_with(
+                &r,
+                "effects",
+                "Entries of the side-effect ledger, by state",
+                &["resource", "state"],
+            )?,
+            effect_oldest_unknown: gauge_with(
+                &r,
+                "effect_oldest_unknown_seconds",
+                "Age of the oldest side effect whose outcome is unknown (sent_unknown)",
+                &["resource"],
+            )?,
             tasks_in_memory,
             task_graphs_finished: counter(
                 &r,
@@ -375,6 +407,10 @@ impl Metrics {
                 .wake_lag
                 .with_label_values(&[queue.as_str()])
                 .observe(lag.as_secs_f64()),
+            Event::Effect { resource, state } => self
+                .effects
+                .with_label_values(&[resource.as_str(), state.as_str()])
+                .inc(),
             Event::AttemptStopped { queue, waited, .. } => self
                 .stop_wait
                 .with_label_values(&[queue.as_str()])
@@ -514,6 +550,33 @@ impl Metrics {
                 .set(i64::from(s.reject_submits));
         }
         self.tasks_in_memory.set(to_i64(tasks_in_memory));
+    }
+
+    /// From the ledger, when the metrics are read: walking it is too much for every tick.
+    pub fn set_effect_stats(
+        &self,
+        stats: &std::collections::BTreeMap<String, lightkeel_core::EffectStats>,
+        now_ms: u64,
+    ) {
+        self.effects_held.reset();
+        self.effect_oldest_unknown.reset();
+        for (resource, s) in stats {
+            for (state, n) in [
+                ("not_sent", s.not_sent),
+                ("sent_unknown", s.sent_unknown),
+                ("confirmed", s.confirmed),
+                ("rejected", s.rejected),
+            ] {
+                self.effects_held
+                    .with_label_values(&[resource.as_str(), state])
+                    .set(i64::try_from(n).unwrap_or(i64::MAX));
+            }
+            if let Some(at) = s.oldest_unknown_ms {
+                self.effect_oldest_unknown
+                    .with_label_values(&[resource.as_str()])
+                    .set(i64::try_from(now_ms.saturating_sub(at) / 1_000).unwrap_or(i64::MAX));
+            }
+        }
     }
 
     pub fn render(&self) -> String {

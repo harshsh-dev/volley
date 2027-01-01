@@ -295,6 +295,8 @@ pub(crate) mod persistence {
         pub(crate) dead: Vec<crate::DeadLetter>,
         /// Operator actions on queues.
         pub(crate) audit: Vec<crate::AuditEntry>,
+        /// The side-effect ledger.
+        pub(crate) effects: HashMap<(String, String), crate::EffectRecord>,
     }
 
     impl Fake {
@@ -308,6 +310,12 @@ pub(crate) mod persistence {
                     | Change::UpsertSchedule { .. }
                     | Change::DeleteSchedule(_)
                     | Change::ListTask(_) => {}
+                    Change::UpsertEffect(e) => {
+                        self.effects.insert((e.resource.clone(), e.key.clone()), *e);
+                    }
+                    Change::DeleteEffect(resource, key) => {
+                        self.effects.remove(&(resource, key));
+                    }
                     Change::UpsertTask(r) => {
                         self.tasks.insert(r.id, *r);
                     }
@@ -429,6 +437,12 @@ pub(crate) mod persistence {
                 self.graphs.values().cloned().collect(),
                 now,
             )
+            .map(|mut s| {
+                for e in self.effects.values() {
+                    s.restore_effect(e.clone());
+                }
+                s
+            })
             .unwrap()
         }
     }

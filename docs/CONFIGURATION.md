@@ -12,6 +12,7 @@ The server reads its settings from environment variables.
 | `MAX_TASKS_IN_MEMORY` | 1000000 | Unfinished tasks held in memory at most. Beyond it new work waits in PostgreSQL, or gets `429` without it |
 | `MAX_FINISHED_IN_MEMORY` | 100000 | Finished tasks kept in memory at most, besides `RETENTION_SECS` |
 | `DEAD_LETTER_RETENTION_SECS` | 604800 (7 days) | How long failed tasks stay listable and replayable |
+| `EFFECT_RETENTION_MS` | 2592000000 (30 days) | How long an entry of the [side-effect ledger](EFFECTS.md) is kept after its last change; one whose outcome is unknown stays until decided |
 | `TASK_LIST_RETENTION_SECS` | 604800 (7 days) | How long finished tasks stay in `GET /v1/tasks`. See [listing tasks](TASK_LIST.md) |
 | `METRIC_LABELS` | unset | Task label names to count finished tasks by, separated by commas; at most 100 values each. See [labels in metrics](TASK_LIST.md#labels-in-metrics) |
 | `DEFAULT_MAX_RUNNING` | 100 | Limit of queues that were not configured |

@@ -19,4 +19,10 @@ pub enum Error {
     /// The task has finished, so it takes nothing more (a signal, say).
     #[error("task {0} has finished")]
     Ended(TaskId),
+    /// Another execution is about to make this outside call: try again later.
+    #[error("{0}")]
+    EffectBusy(String),
+    /// The effect is not this attempt's to change, or was already decided otherwise.
+    #[error("{0}")]
+    EffectConflict(String),
 }

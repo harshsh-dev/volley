@@ -30,6 +30,14 @@ const DEFAULT_MAX_IN_MEMORY: usize = 1_000_000;
 /// Finished tasks kept in memory (queryable) at most, besides `RETENTION_SECS`.
 const DEFAULT_MAX_FINISHED: usize = 100_000;
 
+/// How long an entry of the side-effect ledger is kept after its last change.
+fn effect_retention() -> Duration {
+    Duration::from_millis(env_or(
+        "EFFECT_RETENTION_MS",
+        lightkeel_core::effect::DEFAULT_RETENTION_MS,
+    ))
+}
+
 fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name)
         .ok()
@@ -96,6 +104,7 @@ async fn main() -> std::io::Result<()> {
                 );
                 let mut sched = Scheduler::new(default_config, retention);
                 sched.limit_unfinished(env_or("MAX_TASKS_IN_MEMORY", DEFAULT_MAX_IN_MEMORY));
+                sched.set_effect_retention(effect_retention());
                 sched.limit_finished(env_or("MAX_FINISHED_IN_MEMORY", DEFAULT_MAX_FINISHED));
                 Ok((
                     AppState::in_memory(sched).map_err(std::io::Error::other)?,
@@ -225,6 +234,10 @@ async fn lead(
     })?;
     for (name, config) in snapshot.resources {
         sched.restore_resource(name, config);
+    }
+    sched.set_effect_retention(effect_retention());
+    for effect in snapshot.effects {
+        sched.restore_effect(effect);
     }
     let schedules = snapshot.schedules.len();
     for (name, schedule) in snapshot.schedules {

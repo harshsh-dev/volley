@@ -111,6 +111,22 @@ async fn handle(&self, ctx: TaskContext) -> Result<Value, HandlerError> {
 handler stopped at its deadline is reported as stopped, so that its retry need not wait for the lease to
 run out. See [timeouts](../../docs/BLOCKS.md#timeouts).
 
+## Calls to outside systems
+
+`ctx.effect` records a call in the orchestrator's side-effect ledger before it is made, so that no
+retry, and no other task for the same business occurrence, makes it again once it may have gone out:
+
+```rust
+let paid = ctx
+    .effect("payments", &format!("order-{order}"), |call| async move {
+        let resp = call.send(http.post(url), Duration::from_secs(10)).await?;
+        Ok(Decided::Confirmed(json!(resp.status().as_u16())))
+    })
+    .await?;
+```
+
+See [side effects](../../docs/EFFECTS.md).
+
 ## Rate limits
 
 A queue whose resource is in `per_call` mode is limited only where the handler asks, right before each call:

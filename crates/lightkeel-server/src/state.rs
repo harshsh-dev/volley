@@ -719,6 +719,7 @@ impl AppState {
                 Event::Started { .. }
                 | Event::Retrying { .. }
                 | Event::AttemptStopped { .. }
+                | Event::Effect { .. }
                 | Event::Checkpointed { .. }
                 | Event::TimedOut { .. }
                 | Event::Sleeping { .. }

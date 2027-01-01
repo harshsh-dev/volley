@@ -1136,3 +1136,62 @@ async fn a_wait_for_an_attempt_to_stop_survives_a_restart() {
     r.tick(later);
     assert_eq!(r.poll("q", 1, later).pop().unwrap().attempt, 2);
 }
+
+/// Every field of a ledger entry survives a restart; an expired one is deleted.
+#[tokio::test]
+async fn the_side_effect_ledger_round_trip() {
+    use lightkeel_core::{EffectOutcome, EffectState};
+    let Some(store) = fresh_store().await else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return;
+    };
+    let now = Instant::now();
+    let mut s = Scheduler::new(QueueConfig::default(), Duration::from_secs(60));
+    s.set_effect_retention(Duration::from_secs(5));
+    let id = s.submit(req(None), now).unwrap().0.id;
+    let lease = s.poll("q", 1, now).pop().unwrap();
+    let t = lease.lease_token;
+    for key in ["begun", "sent", "paid", "refused"] {
+        s.effect_begin(id, t, "bank", key, now).unwrap();
+    }
+    for key in ["sent", "paid", "refused"] {
+        s.effect_sending(id, t, "bank", key, now).unwrap();
+    }
+    s.effect_decide(
+        id,
+        t,
+        "bank",
+        "paid",
+        EffectOutcome::new(EffectState::Confirmed, Some(json!({"ref": "p-1"}))),
+        now,
+    )
+    .unwrap();
+    s.effect_decide(
+        id,
+        t,
+        "bank",
+        "refused",
+        EffectOutcome::new(EffectState::Rejected, None),
+        now,
+    )
+    .unwrap();
+    store.apply(&coalesce(s.drain_changes())).await.unwrap();
+
+    let snap = store.load().await.unwrap();
+    assert_eq!(snap.effects.len(), 4);
+    for e in &snap.effects {
+        assert_eq!(Some(e), s.effect(&e.resource, &e.key).as_ref(), "{}", e.key);
+    }
+    let paged = store.load_paged().await.unwrap();
+    assert_eq!(paged.effects.len(), 4, "also when paging");
+
+    // Past their retention, all but the unknown one are dropped, in the store too.
+    s.tick(now + Duration::from_secs(6));
+    store.apply(&coalesce(s.drain_changes())).await.unwrap();
+    let left: Vec<(String, String)> =
+        sqlx::query_as("SELECT key, state FROM lightkeel_effects ORDER BY key")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(left, [("sent".to_owned(), "sent_unknown".to_owned())]);
+}

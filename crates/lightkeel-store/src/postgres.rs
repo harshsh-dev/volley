@@ -3,8 +3,9 @@ use std::time::Duration;
 use std::collections::HashMap;
 
 use lightkeel_core::{
-    AuditEntry, Change, DeadLetter, GraphRecord, KeyRecord, Labels, PageRequest, PagedCount,
-    QueueConfig, ResourceConfig, Schedule, Stored, TaskId, TaskRecord, TaskState, TaskSummary,
+    AuditEntry, Change, DeadLetter, EffectRecord, EffectState, GraphRecord, KeyRecord, Labels,
+    PageRequest, PagedCount, QueueConfig, ResourceConfig, Schedule, Stored, TaskId, TaskRecord,
+    TaskState, TaskSummary,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
 use sqlx::{Row, types::Json};
@@ -515,6 +516,102 @@ ON CONFLICT (queue, idempotency_key, graph) DO UPDATE SET
     expires_at_ms = EXCLUDED.expires_at_ms
 ";
 
+const UPSERT_EFFECTS: &str = r"
+INSERT INTO lightkeel_effects (resource, key, state, task_id, attempt, lease_token,
+    created_at_ms, updated_at_ms, sending_at_ms, decided_at_ms, outcome, expires_at_ms)
+SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::uuid[], $5::int[], $6::bigint[],
+    $7::bigint[], $8::bigint[], $9::bigint[], $10::bigint[], $11::jsonb[], $12::bigint[])
+ON CONFLICT (resource, key) DO UPDATE SET
+    state = EXCLUDED.state,
+    task_id = EXCLUDED.task_id,
+    attempt = EXCLUDED.attempt,
+    lease_token = EXCLUDED.lease_token,
+    created_at_ms = EXCLUDED.created_at_ms,
+    updated_at_ms = EXCLUDED.updated_at_ms,
+    sending_at_ms = EXCLUDED.sending_at_ms,
+    decided_at_ms = EXCLUDED.decided_at_ms,
+    outcome = EXCLUDED.outcome,
+    expires_at_ms = EXCLUDED.expires_at_ms
+";
+
+const DELETE_EFFECTS: &str = r"
+DELETE FROM lightkeel_effects e USING UNNEST($1::text[], $2::text[]) AS d(resource, key)
+WHERE e.resource = d.resource AND e.key = d.key
+";
+
+/// Column-oriented batch of side-effect ledger entries.
+#[derive(Default)]
+struct EffectColumns {
+    resource: Vec<String>,
+    key: Vec<String>,
+    state: Vec<String>,
+    task_id: Vec<uuid::Uuid>,
+    attempt: Vec<i32>,
+    lease_token: Vec<i64>,
+    created_at_ms: Vec<i64>,
+    updated_at_ms: Vec<i64>,
+    sending_at_ms: Vec<Option<i64>>,
+    decided_at_ms: Vec<Option<i64>>,
+    outcome: Vec<Option<Json<serde_json::Value>>>,
+    expires_at_ms: Vec<Option<i64>>,
+}
+
+impl EffectColumns {
+    fn push(&mut self, e: &EffectRecord) {
+        self.resource.push(e.resource.clone());
+        self.key.push(e.key.clone());
+        self.state.push(e.state.as_str().to_owned());
+        self.task_id.push(e.task_id);
+        self.attempt
+            .push(i32::try_from(e.attempt).unwrap_or(i32::MAX));
+        self.lease_token.push(i64_of(e.lease_token));
+        self.created_at_ms.push(i64_of(e.created_at_ms));
+        self.updated_at_ms.push(i64_of(e.updated_at_ms));
+        self.sending_at_ms.push(e.sending_at_ms.map(i64_of));
+        self.decided_at_ms.push(e.decided_at_ms.map(i64_of));
+        self.outcome.push(e.outcome.clone().map(Json));
+        self.expires_at_ms.push(e.expires_at_ms.map(i64_of));
+    }
+}
+
+fn effect_from_row(row: &PgRow) -> Result<EffectRecord, StoreError> {
+    let resource: String = row.try_get("resource")?;
+    let key: String = row.try_get("key")?;
+    let state: String = row.try_get("state")?;
+    let state = EffectState::parse(&state).ok_or_else(|| StoreError::Corrupt {
+        id: format!("effect {resource}/{key}"),
+        reason: format!("unknown state {state}"),
+    })?;
+    let ms = |col: &str| -> Result<Option<u64>, sqlx::Error> {
+        Ok(row.try_get::<Option<i64>, _>(col)?.map(u64_of))
+    };
+    Ok(EffectRecord {
+        state,
+        task_id: row.try_get("task_id")?,
+        attempt: u32::try_from(row.try_get::<i32, _>("attempt")?).unwrap_or(0),
+        lease_token: u64_of(row.try_get::<i64, _>("lease_token")?),
+        created_at_ms: u64_of(row.try_get("created_at_ms")?),
+        updated_at_ms: u64_of(row.try_get("updated_at_ms")?),
+        sending_at_ms: ms("sending_at_ms")?,
+        decided_at_ms: ms("decided_at_ms")?,
+        outcome: row
+            .try_get::<Option<Json<serde_json::Value>>, _>("outcome")?
+            .map(|j| j.0),
+        expires_at_ms: ms("expires_at_ms")?,
+        resource,
+        key,
+    })
+}
+
+async fn load_effects<'e, E: sqlx::PgExecutor<'e>>(e: E) -> Result<Vec<EffectRecord>, StoreError> {
+    sqlx::query("SELECT * FROM lightkeel_effects")
+        .fetch_all(e)
+        .await?
+        .iter()
+        .map(effect_from_row)
+        .collect()
+}
+
 /// Column-oriented batch of archived idempotency keys.
 #[derive(Default)]
 struct KeyColumns {
@@ -769,12 +866,14 @@ impl Store for PgStore {
             .iter()
             .map(|row| Ok(row.try_get::<Json<GraphRecord>, _>("record")?.0))
             .collect::<Result<Vec<_>, sqlx::Error>>()?;
+        let effects = load_effects(&self.pool).await?;
         Ok(Snapshot {
             queues,
             resources,
             schedules,
             tasks,
             graphs,
+            effects,
             ..Snapshot::default()
         })
     }
@@ -788,6 +887,8 @@ impl Store for PgStore {
         let mut cols = Columns::default();
         let mut graphs = GraphColumns::default();
         let mut keys = KeyColumns::default();
+        let mut effects = EffectColumns::default();
+        let (mut gone_resources, mut gone_keys) = (Vec::new(), Vec::new());
         let mut list = ListColumns::default();
         let mut dead = Vec::new();
         let mut audit = Vec::new();
@@ -856,6 +957,11 @@ impl Store for PgStore {
                 Change::ListTask(t) => list.push(t),
                 Change::DeadLetter(d) => dead.push(d),
                 Change::Audit(a) => audit.push(a),
+                Change::UpsertEffect(e) => effects.push(e),
+                Change::DeleteEffect(resource, key) => {
+                    gone_resources.push(resource.clone());
+                    gone_keys.push(key.clone());
+                }
             }
         }
         if !graph_deletes.is_empty() {
@@ -989,6 +1095,30 @@ impl Store for PgStore {
                 .execute(&mut *tx)
                 .await?;
         }
+        if !gone_keys.is_empty() {
+            sqlx::query(DELETE_EFFECTS)
+                .bind(&gone_resources)
+                .bind(&gone_keys)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if !effects.key.is_empty() {
+            sqlx::query(UPSERT_EFFECTS)
+                .bind(&effects.resource)
+                .bind(&effects.key)
+                .bind(&effects.state)
+                .bind(&effects.task_id)
+                .bind(&effects.attempt)
+                .bind(&effects.lease_token)
+                .bind(&effects.created_at_ms)
+                .bind(&effects.updated_at_ms)
+                .bind(&effects.sending_at_ms)
+                .bind(&effects.decided_at_ms)
+                .bind(&effects.outcome)
+                .bind(&effects.expires_at_ms)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -1056,6 +1186,7 @@ impl Store for PgStore {
         ))
         .fetch_all(&mut *tx)
         .await?;
+        let effects = load_effects(&mut *tx).await?;
         tx.commit().await?;
         let mut paged = Vec::new();
         let mut max_seq = 0;
@@ -1075,6 +1206,7 @@ impl Store for PgStore {
             graphs,
             paged,
             max_seq,
+            effects,
         })
     }
 

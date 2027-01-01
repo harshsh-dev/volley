@@ -10,19 +10,24 @@
 //!   them ([`TaskContext::await_all`]), without holding a worker while they run.
 //! - A handler can wait for a signal sent to its task ([`Client::signal`],
 //!   [`TaskContext::await_signal`]), again without holding a worker.
+//! - A call to an outside system is recorded before it is made ([`TaskContext::effect`]),
+//!   so that a retry never makes a call that may already have gone out.
 //!
 //! Trace context of the current `tracing` span is sent as a W3C `traceparent`, so a trace
 //! runs from the submitting service through the orchestrator into the handler.
 
 mod client;
+mod effect;
 mod propagation;
 mod worker;
 
 pub use client::{Client, ClientError};
+pub use effect::{Decided, EffectCall, EffectResult};
 pub use lightkeel_core::{
-    BlockSpec, BlockState, BlockView, Checkpoint, ChildGroup, ChildrenPage, EffectiveRetry,
-    FailedBlock, Failure, Join, LeasedTask, NodeStatus, OnFailure, Outcome, ParallelSpec,
-    ParentClose, QueueConfig, QueueStats, RetryPolicy, Signal, SignalAck, SignalRequest, SpawnedBy,
-    Step, SubmitRequest, TaskFilter, TaskId, TaskPage, TaskState, TaskSummary, TaskView,
+    BlockSpec, BlockState, BlockView, Checkpoint, ChildGroup, ChildrenPage, EffectRecord,
+    EffectState, EffectiveRetry, FailedBlock, Failure, Join, LeasedTask, NodeStatus, OnFailure,
+    Outcome, ParallelSpec, ParentClose, QueueConfig, QueueStats, RetryPolicy, Signal, SignalAck,
+    SignalRequest, SpawnedBy, Step, SubmitRequest, TaskFilter, TaskId, TaskPage, TaskState,
+    TaskSummary, TaskView,
 };
 pub use worker::{Handler, HandlerError, TaskContext, Worker, WorkerConfig};

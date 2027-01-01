@@ -128,6 +128,8 @@ pub struct Snapshot {
     pub paged: Vec<PagedCount>,
     /// With [`Store::load_paged`]: the latest submit number, loaded or not.
     pub max_seq: u64,
+    /// The side-effect ledger.
+    pub effects: Vec<lightkeel_core::EffectRecord>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -310,6 +312,9 @@ pub fn coalesce(changes: Vec<Change>) -> Vec<Change> {
     let mut tasks: HashMap<uuid::Uuid, Option<Box<TaskRecord>>> = HashMap::new();
     let mut graphs: HashMap<uuid::Uuid, Option<Box<GraphRecord>>> = HashMap::new();
     let mut keys: HashMap<(String, String, bool), Box<KeyRecord>> = HashMap::new();
+    // An effect's last change wins; `None` deletes it.
+    let mut effects: HashMap<(String, String), Option<Box<lightkeel_core::EffectRecord>>> =
+        HashMap::new();
     let mut order = Vec::new();
     let mut graph_order = Vec::new();
     let mut paged = Vec::new();
@@ -354,6 +359,12 @@ pub fn coalesce(changes: Vec<Change>) -> Vec<Change> {
             Change::ArchiveKey(r) => {
                 keys.insert((r.queue.clone(), r.key.clone(), r.graph), r);
             }
+            Change::UpsertEffect(e) => {
+                effects.insert((e.resource.clone(), e.key.clone()), Some(e));
+            }
+            Change::DeleteEffect(resource, key) => {
+                effects.insert((resource, key), None);
+            }
             // New and never in memory: nothing else in the batch refers to them.
             c @ (Change::PageOutTask(_)
             | Change::PageOutGraph(_)
@@ -395,5 +406,9 @@ pub fn coalesce(changes: Vec<Change>) -> Vec<Change> {
     out.extend(upserts);
     out.extend(paged);
     out.extend(keys.into_values().map(Change::ArchiveKey));
+    out.extend(effects.into_iter().map(|((resource, key), e)| match e {
+        Some(e) => Change::UpsertEffect(e),
+        None => Change::DeleteEffect(resource, key),
+    }));
     out
 }

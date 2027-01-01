@@ -565,6 +565,85 @@ impl Client {
         self.send::<serde_json::Value>(req).await.map(|_| ())
     }
 
+    pub(crate) async fn effect_begin(
+        &self,
+        id: TaskId,
+        lease_token: u64,
+        resource: &str,
+        key: &str,
+    ) -> Result<lightkeel_core::EffectBegun, ClientError> {
+        let req = self
+            .http
+            .post(self.url(&format!("/v1/tasks/{id}/effects")))
+            .json(&serde_json::json!({
+                "lease_token": lease_token, "resource": resource, "key": key,
+            }));
+        Ok(self.send(req).await?.1)
+    }
+
+    pub(crate) async fn effect_sending(
+        &self,
+        id: TaskId,
+        lease_token: u64,
+        resource: &str,
+        key: &str,
+    ) -> Result<(), ClientError> {
+        let req = self
+            .http
+            .post(self.url(&format!("/v1/tasks/{id}/effects/sending")))
+            .json(&serde_json::json!({
+                "lease_token": lease_token, "resource": resource, "key": key,
+            }));
+        self.send::<serde_json::Value>(req).await.map(|_| ())
+    }
+
+    pub(crate) async fn effect_outcome(
+        &self,
+        id: TaskId,
+        lease_token: u64,
+        resource: &str,
+        key: &str,
+        state: lightkeel_core::EffectState,
+        outcome: Option<&serde_json::Value>,
+    ) -> Result<(), ClientError> {
+        let req = self
+            .http
+            .post(self.url(&format!("/v1/tasks/{id}/effects/outcome")))
+            .json(&serde_json::json!({
+                "lease_token": lease_token, "resource": resource, "key": key,
+                "state": state, "outcome": outcome,
+            }));
+        self.send::<serde_json::Value>(req).await.map(|_| ())
+    }
+
+    /// One entry of the side-effect ledger, if there is one.
+    pub async fn effect(
+        &self,
+        resource: &str,
+        key: &str,
+    ) -> Result<Option<lightkeel_core::EffectRecord>, ClientError> {
+        let mut url =
+            reqwest::Url::parse(&self.url("/v1/effects/")).map_err(|e| ClientError::Api {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid_request".into(),
+                message: e.to_string(),
+            })?;
+        url.path_segments_mut()
+            .map_err(|()| ClientError::Api {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid_request".into(),
+                message: "the orchestrator's address cannot take a path".into(),
+            })?
+            .pop_if_empty()
+            .push(resource)
+            .push(key);
+        match self.send(self.http.get(url)).await {
+            Ok((_, e)) => Ok(Some(e)),
+            Err(ClientError::Api { status, .. }) if status == StatusCode::NOT_FOUND => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Records a completed sub-block. Returns whether cancellation was requested.
     pub(crate) async fn checkpoint(
         &self,
