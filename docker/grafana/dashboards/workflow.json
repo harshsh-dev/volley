@@ -307,6 +307,7 @@
               "names": [
                 "Time",
                 "label",
+                "task_labels",
                 "task_queue",
                 "trace_id"
               ]
@@ -319,12 +320,14 @@
             "indexByName": {
               "Time": 0,
               "label": 1,
-              "task_queue": 2,
-              "trace_id": 3
+              "task_labels": 2,
+              "task_queue": 3,
+              "trace_id": 4
             },
             "renameByName": {
               "Time": "Submitted",
               "label": "Key",
+              "task_labels": "Labels",
               "task_queue": "Queue",
               "trace_id": "Trace"
             }

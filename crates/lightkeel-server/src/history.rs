@@ -4,7 +4,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use lightkeel_core::{Event, RunRef, TaskState, TaskView};
+use lightkeel_core::{Event, Labels, RunRef, TaskState, TaskView};
 use lightkeel_telemetry::HISTORY as TARGET;
 
 /// The dashboards open a workflow from `view_from_ms` to `view_to_ms`, just around it.
@@ -34,6 +34,7 @@ pub fn submitted(task: &TaskView, label: Option<&str>) {
         workflow.id = %task.id,
         task.queue = %task.queue,
         label = label.unwrap_or_default(),
+        task.labels = %joined(&task.labels),
         view_from_ms = task.created_at_ms.saturating_sub(VIEW_MARGIN_MS),
         "workflow submitted"
     );
@@ -187,6 +188,7 @@ pub fn log(event: &Event) {
             queue,
             state,
             total_time,
+            ..
         } => finished(*id, queue, *state, *total_time),
         Event::Started { .. }
         | Event::Requeued { .. }
@@ -194,6 +196,21 @@ pub fn log(event: &Event) {
         | Event::Signalled { .. }
         | Event::PagedIn { .. } => {}
     }
+}
+
+/// Labels as one log field, `name=value` separated by commas, for the dashboards to show and
+/// search.
+fn joined(labels: &Labels) -> String {
+    let mut out = String::new();
+    for (i, (name, value)) in labels.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(name);
+        out.push('=');
+        out.push_str(value);
+    }
+    out
 }
 
 fn finished(id: lightkeel_core::TaskId, queue: &str, state: TaskState, took: std::time::Duration) {
@@ -221,5 +238,20 @@ fn finished(id: lightkeel_core::TaskId, queue: &str, state: TaskState, took: std
         line!(info);
     } else {
         line!(warn);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_are_joined_in_name_order() {
+        assert_eq!(joined(&Labels::new()), "");
+        let labels = Labels::from([
+            ("region".to_owned(), "eu".to_owned()),
+            ("customer".to_owned(), "acme".to_owned()),
+        ]);
+        assert_eq!(joined(&labels), "customer=acme,region=eu");
     }
 }

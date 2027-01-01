@@ -22,9 +22,10 @@ use uuid::Uuid;
 use crate::error::Error;
 use crate::model::{
     AuditEntry, BlockView, Change, Checkpoint, ChildGroup, DeadLetter, EffectiveRetry, FailedBlock,
-    Failure, GraphRecord, KeyRecord, LeasedTask, MAX_IDEMPOTENCY_TTL_MS, Outcome, PageRequest,
-    PagedCount, QueueAction, QueueConfig, QueueStats, RetryPolicy, SleepAck, SpawnedBy, Stored,
-    SubmitRequest, TaskId, TaskRecord, TaskState, TaskView, Timeouts,
+    Failure, GraphRecord, KeyRecord, Labels, LeasedTask, MAX_IDEMPOTENCY_TTL_MS, Outcome,
+    PageRequest, PagedCount, QueueAction, QueueConfig, QueueStats, RetryPolicy, SleepAck,
+    SpawnedBy, Stored, SubmitRequest, TaskId, TaskRecord, TaskState, TaskSummary, TaskView,
+    Timeouts,
 };
 use crate::packed::Packed;
 use crate::plan::{Actions, BlockState, Graph, NodeStatus, Step};
@@ -128,6 +129,8 @@ pub enum Event {
         error: Option<String>,
         run_time: Option<Duration>,
         total_time: Duration,
+        /// Labels of a task; a block execution has none.
+        labels: Option<Box<Labels>>,
     },
     /// An operator paused, drained or resumed a queue; the state after it.
     QueueControlled {
@@ -186,6 +189,7 @@ pub enum Event {
         queue: String,
         state: TaskState,
         total_time: Duration,
+        labels: Option<Box<Labels>>,
     },
     /// A block execution recorded a sub-block checkpoint.
     Checkpointed {
@@ -245,6 +249,8 @@ struct Task {
     children: Vec<ChildGroup>,
     /// Its inbox and what it waits for; boxed because most tasks have neither.
     signals: Option<Box<TaskSignals>>,
+    /// Its submitter's labels; boxed because most tasks have none.
+    labels: Option<Box<Labels>>,
     /// See `Task::compact`.
     compacted: bool,
 }
@@ -357,7 +363,29 @@ impl Task {
                 .map(|s| s.inbox.pending.clone())
                 .unwrap_or_default(),
             awaiting_signal: self.awaiting_signal().map(|w| w.signal.clone()),
+            labels: self.labels.as_deref().cloned().unwrap_or_default(),
         }
+    }
+
+    /// How `GET /v1/tasks` lists it; `None` for a block execution, which is part of its task.
+    fn summary(&self, clock: Clock) -> Option<TaskSummary> {
+        if self.parent.is_some() {
+            return None;
+        }
+        Some(TaskSummary {
+            id: self.id,
+            queue: self.queue.clone(),
+            state: self.state,
+            graph: false,
+            labels: self.labels.as_deref().cloned().unwrap_or_default(),
+            idempotency_key: self.idempotency_key.clone(),
+            attempt: self.attempt,
+            max_attempts: self.max_attempts,
+            priority: self.priority,
+            created_at_ms: self.created_at_ms,
+            finished_at_ms: self.finished_at.map(|t| clock.ms_of(t)),
+            error: self.error.clone(),
+        })
     }
 
     /// What it waits for, while it sleeps for a signal.
@@ -400,6 +428,7 @@ impl Task {
             spawned_by: self.spawned_by.as_deref().cloned(),
             children: self.children.clone(),
             signals: self.signals.as_deref().cloned(),
+            labels: self.labels.as_deref().cloned().unwrap_or_default(),
         }
     }
 
@@ -441,6 +470,7 @@ impl Task {
             spawned_by: r.spawned_by.map(Box::new),
             children: r.children,
             signals: r.signals.filter(|s| !s.is_empty()).map(Box::new),
+            labels: boxed_labels(r.labels),
             compacted: false,
         }
     }
@@ -657,7 +687,8 @@ pub struct Scheduler {
     max_finished: Option<usize>,
     /// New tasks written only to the store, to hand over with the next changes.
     paged_out: Vec<Change>,
-    /// Tasks that failed for good, and audit entries, since the last `drain_changes`.
+    /// Tasks that failed for good, audit entries and rows of the task list, since the last
+    /// `drain_changes`.
     dead_letters: Vec<Change>,
     /// Idempotency keys of tasks written only to the store, until the store has them:
     /// (queue, key, has a plan) to (submit number, the task as submitted).
@@ -714,6 +745,7 @@ struct GraphTask {
     spawned_by: Option<Box<SpawnedBy>>,
     /// Signals sent to the task, for all of its blocks.
     inbox: Option<Box<Inbox>>,
+    labels: Option<Box<Labels>>,
     /// See `GraphTask::compact`.
     compacted: bool,
 }
@@ -767,6 +799,25 @@ impl GraphTask {
                 .map(|i| i.pending.clone())
                 .unwrap_or_default(),
             awaiting_signal: None,
+            labels: self.labels.as_deref().cloned().unwrap_or_default(),
+        }
+    }
+
+    /// How `GET /v1/tasks` lists it.
+    fn summary(&self, clock: Clock) -> TaskSummary {
+        TaskSummary {
+            id: self.id,
+            queue: self.queue.clone(),
+            state: self.state,
+            graph: true,
+            labels: self.labels.as_deref().cloned().unwrap_or_default(),
+            idempotency_key: self.idempotency_key.clone(),
+            attempt: 0,
+            max_attempts: self.max_attempts.unwrap_or(0),
+            priority: self.priority,
+            created_at_ms: self.created_at_ms,
+            finished_at_ms: self.finished_at.map(|t| clock.ms_of(t)),
+            error: self.error.clone(),
         }
     }
 
@@ -875,6 +926,7 @@ impl GraphTask {
             decided: self.graph.decided().to_vec(),
             spawned_by: self.spawned_by.as_deref().cloned(),
             inbox: self.inbox.as_deref().cloned(),
+            labels: self.labels.as_deref().cloned().unwrap_or_default(),
         }
     }
 
@@ -922,6 +974,7 @@ impl GraphTask {
             retry: r.retry,
             spawned_by: r.spawned_by.map(Box::new),
             inbox: r.inbox.filter(|i| !i.is_empty()).map(Box::new),
+            labels: boxed_labels(r.labels),
             compacted: false,
         })
     }
@@ -1591,6 +1644,7 @@ impl Scheduler {
             block: None,
             seq: None,
             spawned_by,
+            labels: req.labels,
         };
         if place == Place::Store {
             let task = self.new_task(new, now);
@@ -1747,7 +1801,7 @@ impl Scheduler {
                 self.next_seq
             }
         };
-        Task {
+        let task = Task {
             id,
             queue: new.queue,
             payload: new.payload.into(),
@@ -1786,8 +1840,13 @@ impl Scheduler {
             spawned_by: new.spawned_by.map(Box::new),
             children: Vec::new(),
             signals: None,
+            labels: boxed_labels(new.labels),
             compacted: false,
+        };
+        if let Some(summary) = task.summary(self.clock) {
+            self.dead_letters.push(Change::ListTask(Box::new(summary)));
         }
+        task
     }
 
     /// Starts the timer of an execution or multi-block task that is now `Sleeping`.
@@ -1888,8 +1947,11 @@ impl Scheduler {
             retry: req.retry,
             spawned_by: spawned_by.map(Box::new),
             inbox: None,
+            labels: boxed_labels(req.labels),
             compacted: false,
         };
+        self.dead_letters
+            .push(Change::ListTask(Box::new(g.summary(self.clock))));
         if place == Place::Store {
             let view = g.view();
             let record = g.record(self.clock);
@@ -2080,6 +2142,7 @@ impl Scheduler {
                 block: Some(spec.name.clone()),
                 seq: Some(g.seq),
                 spawned_by: None,
+                labels: Labels::new(),
             };
             let run = self.create_task(new, now);
             if let Some(slot) = self.graphs.get_mut(&id).and_then(|g| g.runs.get_mut(b)) {
@@ -2159,6 +2222,7 @@ impl Scheduler {
                     plan: Some(r.plan),
                     on_failure: r.on_failure,
                     retry: r.retry,
+                    labels: r.labels,
                     ..SubmitRequest::default()
                 },
             };
@@ -2180,6 +2244,7 @@ impl Scheduler {
             queue: g.queue.clone(),
             state: g.state,
             total_time: now.saturating_duration_since(g.created_at),
+            labels: g.labels.clone(),
         });
         self.release_key_if_idle(id, now);
     }
@@ -2888,6 +2953,7 @@ impl Scheduler {
                     max_duration_ms: task.limits.as_ref().and_then(|l| l.max_duration_ms),
                     trace_context: task.trace_context.clone(),
                     retry: task.retry.as_deref().cloned(),
+                    labels: task.labels.as_deref().cloned().unwrap_or_default(),
                     ..SubmitRequest::default()
                 },
             };
@@ -2899,6 +2965,7 @@ impl Scheduler {
         let total_time = now.saturating_duration_since(task.created_at);
         let queue_name = task.queue.clone();
         let key = task.concurrency_key.clone();
+        let labels = task.labels.clone();
         let held = std::mem::replace(&mut task.holds_key_slot, false);
         if task.spawned_by.is_some() {
             self.child_inbox.push(id);
@@ -2922,6 +2989,7 @@ impl Scheduler {
             error,
             run_time,
             total_time,
+            labels,
         });
         if held && let Some(key) = key {
             self.release_key_slot(&queue_name, &key, now);
@@ -3117,6 +3185,8 @@ impl Scheduler {
             if let Some(g) = self.graphs.remove(&id) {
                 self.dirty_graphs.remove(&id);
                 self.deleted_graphs.push(id);
+                self.dead_letters
+                    .push(Change::ListTask(Box::new(g.summary(self.clock))));
                 if let Some(key) = g.idempotency_key {
                     let k = (g.queue, key);
                     if self.graph_idempotency.get(&k) == Some(&id) {
@@ -3158,6 +3228,9 @@ impl Scheduler {
             if let Some(task) = self.tasks.remove(&id) {
                 self.dirty.remove(&id);
                 self.deleted.push(id);
+                if let Some(summary) = task.summary(self.clock) {
+                    self.dead_letters.push(Change::ListTask(Box::new(summary)));
+                }
                 if let Some(key) = task.idempotency_key {
                     let k = (task.queue, key);
                     if self.idempotency.get(&k) == Some(&id) {
@@ -3622,6 +3695,12 @@ struct NewTask {
     seq: Option<u64>,
     /// For a child task: the execution that spawned it. Its id derives from this link.
     spawned_by: Option<SpawnedBy>,
+    labels: Labels,
+}
+
+/// `None` for no labels, which most tasks have.
+fn boxed_labels(labels: Labels) -> Option<Box<Labels>> {
+    (!labels.is_empty()).then(|| Box::new(labels))
 }
 
 /// Id of a block's execution, derived from its task. A worker can start a block before the

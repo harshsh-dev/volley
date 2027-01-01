@@ -25,14 +25,15 @@ async fn the_binary_serves_in_memory_without_a_database() {
         .unwrap();
     let base = format!("http://127.0.0.1:{port}");
     let deadline = Instant::now() + Duration::from_secs(20);
-    let ready = loop {
-        if let Ok(res) = reqwest::get(format!("{base}/readyz")).await {
-            break res.status().as_u16();
+    // It answers 503 from the moment it listens until it serves.
+    loop {
+        let ready = reqwest::get(format!("{base}/readyz")).await;
+        if ready.is_ok_and(|res| res.status() == 200) {
+            break;
         }
         assert!(Instant::now() < deadline, "the server did not start");
         tokio::time::sleep(Duration::from_millis(50)).await;
-    };
-    assert_eq!(ready, 200);
+    }
     let res = reqwest::get(format!("{base}/healthz")).await.unwrap();
     assert_eq!(
         (res.status().as_u16(), res.text().await.unwrap()),

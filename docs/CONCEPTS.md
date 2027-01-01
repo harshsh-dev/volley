@@ -23,6 +23,7 @@ its state from PostgreSQL.
 | Timeouts | `timeout_ms`: longest one attempt may run, even while its worker heartbeats; then it fails and is retried. `max_duration_ms`: longest all attempts together may take, from the first start; then it fails for good. Per task, or per block in a plan |
 | Pause, drain | Operators pause a queue (no new leases), drain it (no new tasks), and resume it; each action is audited and counted. See [`QUEUE_CONTROLS.md`](QUEUE_CONTROLS.md) |
 | Retry policies | Per task and per block: first wait, multiplier, longest wait, attempts, and errors that are never retried; shown in task details with the next retry time. See [`RETRY_POLICY.md`](RETRY_POLICY.md) |
+| Labels, task list | Labels on a submit (`customer`, `batch`) find tasks again: `GET /v1/tasks` lists them by queue, state, label, idempotency key prefix and time, for 7 days after they finish. See [`TASK_LIST.md`](TASK_LIST.md) |
 | Dead letters | A task that fails for good can be listed by queue, error and time, and replayed alone or in bulk; replays are linked to their original. See [`DEAD_LETTERS.md`](DEAD_LETTERS.md) |
 | Batch, outbox | `POST /v1/tasks:batch` submits up to 1,000 tasks at once. `lightkeel-relay` submits an outbox table that a service writes in its own transactions; `lightkeel-kafka-bridge` submits Kafka messages. See [`OUTBOX.md`](OUTBOX.md) |
 | Sync submit | `wait_ms` on submit: the call waits for the result (up to 30 s), else returns 202 with the current state |

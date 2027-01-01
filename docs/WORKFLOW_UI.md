@@ -2,8 +2,8 @@
 
 Two dashboards show what each workflow did, with its logs:
 
-- **Workflows** (`/d/workflows`): every workflow with its state, duration and trace. Search by id or
-  idempotency key; click an id to open it.
+- **Workflows** (`/d/workflows`): every workflow with its state, duration, [labels](TASK_LIST.md) and
+  trace. Search by id, idempotency key or label (`customer=acme`); click an id to open it.
 - **Workflow** (`/d/workflow`): one workflow's timeline, its event history (scheduled, started, failed,
   retrying, lost, completed) and its logs. Click an activity in the history to see only its logs.
 

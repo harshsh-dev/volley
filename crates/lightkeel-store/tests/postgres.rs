@@ -498,6 +498,9 @@ async fn one_leader_at_a_time_and_a_lapsed_one_is_fenced() {
     let lease = Duration::from_millis(300);
     let mut a = PgStore::standby(&url, 2, "a", lease).await.unwrap();
     let mut b = PgStore::standby(&url, 2, "b", lease).await.unwrap();
+    let mut c = PgStore::standby(&url, 2, "c", Duration::from_secs(60))
+        .await
+        .unwrap();
     let (a_store, mut a_lead) = a.try_lead().await.unwrap().expect("nobody leads yet");
     assert!(b.try_lead().await.unwrap().is_none(), "a leads");
     assert!(a_lead.renew().await.unwrap());
@@ -511,7 +514,7 @@ async fn one_leader_at_a_time_and_a_lapsed_one_is_fenced() {
         .unwrap();
     tokio::time::sleep(Duration::from_millis(400)).await;
     let took = Instant::now();
-    let (b_store, b_lead) = b.try_lead().await.unwrap().expect("a's lease ran out");
+    let (b_store, mut b_lead) = b.try_lead().await.unwrap().expect("a's lease ran out");
     assert!(
         took.elapsed() < Duration::from_secs(1),
         "waited {:?} for the hung write",
@@ -531,10 +534,9 @@ async fn one_leader_at_a_time_and_a_lapsed_one_is_fenced() {
     assert!(matches!(refused, Err(StoreError::NotOwner)), "{refused:?}");
     b_store.apply(&changes).await.unwrap();
 
-    // Resigning hands over at once, long before the lease would run out.
-    let mut c = PgStore::standby(&url, 2, "c", Duration::from_secs(60))
-        .await
-        .unwrap();
+    // Resigning hands over at once, long before the lease would run out. Renewed first: the
+    // lease began before b waited out the hung write, so little of it may be left.
+    assert!(b_lead.renew().await.unwrap());
     assert!(c.try_lead().await.unwrap().is_none());
     b_lead.resign().await;
     assert!(c.try_lead().await.unwrap().is_some(), "b resigned");
@@ -1009,4 +1011,45 @@ async fn signals_and_waits_survive_a_restart() {
     assert_eq!(signals.inbox.delivered, ["p1"]);
     assert!(signals.wait.is_none());
     assert_eq!(rec.checkpoints[0].output["signal"]["id"], "p1");
+}
+
+#[tokio::test]
+async fn a_task_created_and_removed_in_one_batch_is_listed_once_as_finished() {
+    let Some(store) = fresh_store().await else {
+        return;
+    };
+    let now = Instant::now();
+    let mut s = Scheduler::new(QueueConfig::default(), Duration::from_millis(1));
+    let mut labelled = req(None);
+    labelled.labels.insert("customer".into(), "acme".into());
+    let id = s.submit(labelled, now).unwrap().0.id;
+    let leased = s.poll("q", 1, now);
+    s.complete(
+        id,
+        leased[0].lease_token,
+        Outcome::Success { result: json!(1) },
+        now,
+    )
+    .unwrap();
+    s.tick(now + Duration::from_secs(1));
+    // Listed at submit and again at removal: both rows go into the one write.
+    store.apply(&coalesce(s.drain_changes())).await.unwrap();
+
+    let listed = store
+        .tasks(lightkeel_store::TaskQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    let t = &listed[0];
+    assert_eq!((t.id, t.state), (id, TaskState::Succeeded));
+    assert_eq!(t.labels.get("customer").map(String::as_str), Some("acme"));
+    assert!(t.finished_at_ms.is_some());
+    let (n,): (i64,) = sqlx::query_as("SELECT count(*) FROM lightkeel_tasks")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(n, 0, "the task itself is removed");
 }

@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use lightkeel_core::{
     AwaitSignalAck, AwaitSignalRequest, LeasedTask, Outcome, QueueConfig, QueueStats,
-    ResourceConfig, ScheduleConfig, ScheduleView, SignalAck, SignalRequest, SubmitRequest, TaskId,
-    TaskView,
+    ResourceConfig, ScheduleConfig, ScheduleView, SignalAck, SignalRequest, SubmitRequest,
+    TaskFilter, TaskId, TaskPage, TaskView,
 };
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{RequestBuilder, StatusCode};
@@ -621,6 +621,34 @@ impl Client {
             .post(self.url(&format!("/v1/tasks/{id}/await")))
             .json(request);
         Ok(self.send::<lightkeel_core::AwaitAck>(req).await?.1.group)
+    }
+
+    /// Tasks that match `filter`, newest first, up to `limit` (at most 1,000). Pass the
+    /// page's `next` as `after` for the next page. Finished tasks stay listed for the
+    /// server's `TASK_LIST_RETENTION_SECS` (7 days by default).
+    pub async fn tasks(
+        &self,
+        filter: &TaskFilter,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<TaskPage, ClientError> {
+        let mut url =
+            reqwest::Url::parse(&self.url("/v1/tasks")).map_err(|e| ClientError::Api {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid_request".into(),
+                message: e.to_string(),
+            })?;
+        {
+            let mut query = url.query_pairs_mut();
+            for (name, value) in filter.query_pairs() {
+                query.append_pair(&name, &value);
+            }
+            if let Some(after) = after {
+                query.append_pair("after", after);
+            }
+            query.append_pair("limit", &limit.to_string());
+        }
+        Ok(self.send(self.http.get(url)).await?.1)
     }
 
     /// A page of the children of group `group` of execution `id`, from child number `start`.

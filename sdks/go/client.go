@@ -114,6 +114,8 @@ const (
 	Running   State = "running"
 	RetryWait State = "retry_wait"
 	Sleeping  State = "sleeping"
+	// Waiting: for a signal, its lease ended.
+	Waiting   State = "waiting"
 	Succeeded State = "succeeded"
 	Failed    State = "failed"
 	Cancelled State = "cancelled"
@@ -147,6 +149,50 @@ type Task struct {
 	NextRetryAtMs int64 `json:"next_retry_at_ms"`
 	// AwaitingSignal is the name of the signal it waits for, if it does.
 	AwaitingSignal string `json:"awaiting_signal"`
+	// Labels are its submitter's, see Request.Labels.
+	Labels map[string]string `json:"labels"`
+}
+
+// TaskSummary is a task as Tasks lists it, kept for days after the task is removed.
+type TaskSummary struct {
+	ID          string `json:"id"`
+	Queue       string `json:"queue"`
+	State       State  `json:"state"`
+	Attempt     int    `json:"attempt"`
+	MaxAttempts int    `json:"max_attempts"`
+	Priority    uint8  `json:"priority"`
+	// CreatedAtMs and FinishedAtMs are unix ms; FinishedAtMs is 0 until it finishes.
+	CreatedAtMs  int64 `json:"created_at_ms"`
+	FinishedAtMs int64 `json:"finished_at_ms"`
+	// Graph is true for a task with a plan.
+	Graph          bool              `json:"graph"`
+	Labels         map[string]string `json:"labels"`
+	IdempotencyKey string            `json:"idempotency_key"`
+	Error          string            `json:"error"`
+}
+
+// TaskFilter says which tasks Tasks lists; every field set must match.
+type TaskFilter struct {
+	Queue string
+	// States: in any of these.
+	States []State
+	// Labels: with each of these.
+	Labels map[string]string
+	// IdempotencyPrefix: with an idempotency key that starts with this.
+	IdempotencyPrefix string
+	// SinceMs and UntilMs: created at or after SinceMs and before UntilMs (unix ms); 0 is
+	// no bound.
+	SinceMs, UntilMs int64
+	// After continues from the Next of the previous page.
+	After string
+	// Limit is at most 1,000; 0 is 100.
+	Limit int
+}
+
+// TaskPage is a page of Tasks, newest first. Next is empty on the last page.
+type TaskPage struct {
+	Tasks []TaskSummary `json:"tasks"`
+	Next  string        `json:"next"`
 }
 
 // BlockState is the state of one block of a task: pending, active, succeeded, failed,
@@ -205,6 +251,9 @@ type Request struct {
 	DelayMs int64 `json:"delay_ms,omitempty"`
 	// Retry says how failed attempts are retried; with a plan, the default of its blocks.
 	Retry *RetryPolicy `json:"retry,omitempty"`
+	// Labels are names and values to find the task by with Tasks, such as
+	// {"customer": "acme"}; at most 16.
+	Labels map[string]string `json:"labels,omitempty"`
 	// Traceparent continues a W3C trace.
 	Traceparent string `json:"-"`
 	WaitMs      *int64 `json:"wait_ms,omitempty"`
@@ -414,6 +463,45 @@ func (c *Client) Get(ctx context.Context, id string) (*Task, error) {
 		return nil, err
 	}
 	return &t, nil
+}
+
+// Tasks lists the tasks that match f, newest first. Finished tasks stay listed for the
+// server's TASK_LIST_RETENTION_SECS (7 days by default).
+func (c *Client) Tasks(ctx context.Context, f TaskFilter) (*TaskPage, error) {
+	q := url.Values{}
+	if f.Queue != "" {
+		q.Set("queue", f.Queue)
+	}
+	if len(f.States) > 0 {
+		states := make([]string, len(f.States))
+		for i, s := range f.States {
+			states[i] = string(s)
+		}
+		q.Set("state", strings.Join(states, ","))
+	}
+	for name, value := range f.Labels {
+		q.Set("label."+name, value)
+	}
+	if f.IdempotencyPrefix != "" {
+		q.Set("idempotency_prefix", f.IdempotencyPrefix)
+	}
+	if f.SinceMs != 0 {
+		q.Set("since_ms", fmt.Sprint(f.SinceMs))
+	}
+	if f.UntilMs != 0 {
+		q.Set("until_ms", fmt.Sprint(f.UntilMs))
+	}
+	if f.After != "" {
+		q.Set("after", f.After)
+	}
+	if f.Limit != 0 {
+		q.Set("limit", fmt.Sprint(f.Limit))
+	}
+	var page TaskPage
+	if err := c.call(ctx, http.MethodGet, "/v1/tasks?"+q.Encode(), "", nil, &page); err != nil {
+		return nil, err
+	}
+	return &page, nil
 }
 
 // Cancel cancels a task. Running handlers have their context cancelled.

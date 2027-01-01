@@ -54,7 +54,7 @@ def textbox(name, label, value="", hide=0, desc=""):
 
 # ---------- the list ----------
 ORCH = '{service_name="lightkeel"}'
-MATCH = '| workflow_id=~"(?i).*${search:regex}.*" or label=~"(?i).*${search:regex}.*"'
+MATCH = '| workflow_id=~"(?i).*${search:regex}.*" or label=~"(?i).*${search:regex}.*" or task_labels=~"(?i).*${search:regex}.*"'
 OPEN = "/d/workflow?var-workflow=${__data.fields[\"Workflow ID\"]}&var-trace=${__data.fields.Trace}&from=${__data.fields.from}&to=${__data.fields.to}"
 
 def count(title, state, x, color):
@@ -63,7 +63,7 @@ def count(title, state, x, color):
                  {"color": {"mode": "fixed", "fixedColor": color}, "decimals": 0})
 
 # Fields that both log lines have get a number in the join: 1 is the submit.
-LIST = {"Time 1": "Submitted", "workflow_id": "Workflow ID", "label": "Key", "task_queue 1": "Queue", "state": "State",
+LIST = {"Time 1": "Submitted", "workflow_id": "Workflow ID", "label": "Key", "task_labels": "Labels", "task_queue 1": "Queue", "state": "State",
         "duration_ms": "Duration", "trace_id 1": "Trace", "view_from_ms": "from", "view_to_ms": "to"}
 list_panels = [
     count("Succeeded", '="succeeded"', 0, "green"),
@@ -108,7 +108,7 @@ detail = [
     panel("table", "Workflow", 8, 0, 16, 4, [target(f'{HISTORY} | event="workflow_submitted"')], {"cellHeight": "sm"}, {},
           [by_name("Trace", ("links", [{"title": "Open trace in Jaeger", "url": JAEGER + "/trace/${__value.raw}", "targetBlank": True}]), ("custom.width", 290)),
            by_name("Submitted", ("unit", "time:YYYY-MM-DD HH:mm:ss.SSS"), ("custom.width", 190))],
-          [LABELS, *columns({"Time": "Submitted", "label": "Key", "task_queue": "Queue", "trace_id": "Trace"})]),
+          [LABELS, *columns({"Time": "Submitted", "label": "Key", "task_labels": "Labels", "task_queue": "Queue", "trace_id": "Trace"})]),
     panel("state-timeline", "Timeline", 0, 4, 24, 8, [target(f'{HISTORY} | status!=""')],
           {"mergeValues": True, "showValue": "auto", "rowHeight": 0.75, "legend": {"showLegend": True, "displayMode": "list", "placement": "bottom"},
            "tooltip": {"mode": "single"}},
@@ -132,7 +132,7 @@ detail = [
 BY_ID = JAEGER + "/search?service=lightkeel&lookback=2d&limit=20&tags=%7B%22workflow.id%22%3A%22${workflow}%22%7D"
 
 if __name__ == "__main__":
-    dashboard("workflows", "Workflows", list_panels, [textbox("search", "Search ID or key")], "now-15m", "10s")
+    dashboard("workflows", "Workflows", list_panels, [textbox("search", "Search ID, key or label")], "now-15m", "10s")
     dashboard("workflow", "Workflow", detail,
               [textbox("workflow", "Workflow ID"), textbox("trace", "Trace", "none", hide=2),
                {"name": "activity", "label": "Activity", "type": "custom", "query": "", "options": [], "includeAll": True, "allValue": ".*",

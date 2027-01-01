@@ -7,6 +7,8 @@ from .client import (
     Signal,
     Task,
     TaskFailed,
+    TaskPage,
+    TaskSummary,
     TaskTimeout,
     TransportError,
 )
@@ -26,6 +28,8 @@ __all__ = [
     "Sleeping",
     "Task",
     "TaskFailed",
+    "TaskPage",
+    "TaskSummary",
     "TaskTimeout",
     "TransportError",
     "Worker",

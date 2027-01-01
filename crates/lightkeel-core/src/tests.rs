@@ -306,7 +306,8 @@ pub(crate) mod persistence {
                     }
                     Change::UpsertResource { .. }
                     | Change::UpsertSchedule { .. }
-                    | Change::DeleteSchedule(_) => {}
+                    | Change::DeleteSchedule(_)
+                    | Change::ListTask(_) => {}
                     Change::UpsertTask(r) => {
                         self.tasks.insert(r.id, *r);
                     }

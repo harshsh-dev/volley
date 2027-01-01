@@ -8,7 +8,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from .plan import Step, _step
 
@@ -83,6 +83,8 @@ class Task:
     next_retry_at_ms: Optional[int] = None
     #: The name of the signal it waits for, if it does.
     awaiting_signal: Optional[str] = None
+    #: Its labels, see :meth:`Client.submit`.
+    labels: Dict[str, str] = field(default_factory=dict)
 
     @property
     def done(self) -> bool:
@@ -103,7 +105,55 @@ class Task:
             retry=v.get("retry"),
             next_retry_at_ms=v.get("next_retry_at_ms"),
             awaiting_signal=v.get("awaiting_signal"),
+            labels=v.get("labels") or {},
         )
+
+
+@dataclass(frozen=True)
+class TaskSummary:
+    """A task as :meth:`Client.tasks` lists it, kept for days after the task is removed."""
+
+    id: str
+    queue: str
+    state: str
+    attempt: int
+    max_attempts: int
+    priority: int
+    #: In ms since the Unix epoch.
+    created_at_ms: int
+    #: True for a task with a plan.
+    graph: bool = False
+    labels: Dict[str, str] = field(default_factory=dict)
+    idempotency_key: Optional[str] = None
+    finished_at_ms: Optional[int] = None
+    error: Optional[str] = None
+
+    @staticmethod
+    def _of(v: Dict[str, Any]) -> TaskSummary:
+        return TaskSummary(
+            id=v["id"],
+            queue=v["queue"],
+            state=v["state"],
+            attempt=v["attempt"],
+            max_attempts=v["max_attempts"],
+            priority=v["priority"],
+            created_at_ms=v["created_at_ms"],
+            graph=v.get("graph", False),
+            labels=v.get("labels") or {},
+            idempotency_key=v.get("idempotency_key"),
+            finished_at_ms=v.get("finished_at_ms"),
+            error=v.get("error"),
+        )
+
+
+@dataclass(frozen=True)
+class TaskPage:
+    """A page of :meth:`Client.tasks`."""
+
+    #: Newest first.
+    tasks: List[TaskSummary]
+    #: Pass as ``after`` for the next page; None on the last one.
+    next: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +193,7 @@ def _submit_body(
     timeout_ms: Optional[int] = None,
     max_duration_ms: Optional[int] = None,
     retry: Optional[Dict[str, Any]] = None,
+    labels: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     if not idempotency_key and idempotency_ttl_ms is None:
         idempotency_ttl_ms = 0  # a random key only makes retries safe
@@ -161,6 +212,7 @@ def _submit_body(
         "timeout_ms": timeout_ms,
         "max_duration_ms": max_duration_ms,
         "retry": retry,
+        "labels": labels or None,
     }
     return {k: v for k, v in body.items() if v is not None}
 
@@ -230,6 +282,7 @@ class Client:
         timeout_ms: Optional[int] = None,
         max_duration_ms: Optional[int] = None,
         retry: Optional[Dict[str, Any]] = None,
+        labels: Optional[Dict[str, str]] = None,
         traceparent: Optional[str] = None,
         _wait: Optional[float] = None,
     ) -> Task:
@@ -254,6 +307,9 @@ class Client:
 
         ``retry``: how failed attempts are retried (see :func:`retry_policy`); with a plan,
         the default of its blocks.
+
+        ``labels``: names and values to find the task by with :meth:`tasks`, such as
+        ``{"customer": "acme"}``; at most 16.
         """
         body = _submit_body(
             queue,
@@ -270,6 +326,7 @@ class Client:
             timeout_ms=timeout_ms,
             max_duration_ms=max_duration_ms,
             retry=retry,
+            labels=labels,
         )
         if _wait is not None:
             body["wait_ms"] = int(_wait * 1000)
@@ -356,6 +413,45 @@ class Client:
     def get(self, task_id: str) -> Task:
         """The task's current state. Finished tasks are kept for a limited time."""
         return Task._of(self._call("GET", f"/v1/tasks/{quote(task_id, safe='')}"))
+
+    def tasks(
+        self,
+        *,
+        queue: Optional[str] = None,
+        states: Iterable[str] = (),
+        labels: Optional[Dict[str, str]] = None,
+        idempotency_prefix: Optional[str] = None,
+        since_ms: Optional[int] = None,
+        until_ms: Optional[int] = None,
+        after: Optional[str] = None,
+        limit: int = 100,
+    ) -> TaskPage:
+        """Tasks that match every filter given, newest first, up to ``limit`` (at most
+        1,000). Pass the page's ``next`` as ``after`` for the next page. Finished tasks stay
+        listed for the server's ``TASK_LIST_RETENTION_SECS`` (7 days by default).
+
+        ``states``: any of these; ``labels``: each of these; ``since_ms`` and ``until_ms``:
+        created in that range, in ms since the Unix epoch.
+        """
+        params: List[Tuple[str, str]] = []
+        if queue is not None:
+            params.append(("queue", queue))
+        states = list(states)
+        if states:
+            params.append(("state", ",".join(states)))
+        for name, value in (labels or {}).items():
+            params.append((f"label.{name}", value))
+        if idempotency_prefix is not None:
+            params.append(("idempotency_prefix", idempotency_prefix))
+        if since_ms is not None:
+            params.append(("since_ms", str(since_ms)))
+        if until_ms is not None:
+            params.append(("until_ms", str(until_ms)))
+        if after is not None:
+            params.append(("after", after))
+        params.append(("limit", str(limit)))
+        page = self._call("GET", "/v1/tasks?" + urlencode(params))
+        return TaskPage(tasks=[TaskSummary._of(t) for t in page["tasks"]], next=page.get("next"))
 
     def cancel(self, task_id: str) -> Task:
         return Task._of(self._call("POST", f"/v1/tasks/{quote(task_id, safe='')}/cancel"))

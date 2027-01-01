@@ -1,5 +1,7 @@
 //! Domain types shared by the scheduler, the server API and the SDK.
 
+use std::collections::BTreeMap;
+
 use crate::ratelimit::{RateLimit, ResourceConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -10,6 +12,16 @@ use crate::signal::{Inbox, Signal, TaskSignals};
 
 /// Identifier of a task. Stable across retries.
 pub type TaskId = Uuid;
+
+/// Labels of a task: names and values its submitter chose to find it by, such as a
+/// customer or a batch. See `GET /v1/tasks`.
+pub type Labels = BTreeMap<String, String>;
+/// Most labels one task may have.
+pub const MAX_LABELS: usize = 16;
+/// Longest label name, in bytes.
+pub const MAX_LABEL_NAME_BYTES: usize = 63;
+/// Longest label value, in bytes.
+pub const MAX_LABEL_VALUE_BYTES: usize = 256;
 
 /// Lifecycle state of a task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +48,23 @@ pub enum TaskState {
 }
 
 impl TaskState {
+    pub const ALL: [TaskState; 9] = [
+        TaskState::Queued,
+        TaskState::Running,
+        TaskState::RetryWait,
+        TaskState::Sleeping,
+        TaskState::Waiting,
+        TaskState::Succeeded,
+        TaskState::Failed,
+        TaskState::Cancelled,
+        TaskState::Expired,
+    ];
+
+    /// The state [`TaskState::as_str`] names.
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.as_str() == s)
+    }
+
     pub fn is_terminal(self) -> bool {
         matches!(
             self,
@@ -168,6 +197,11 @@ pub struct SubmitRequest {
     /// How failed attempts are retried; for a multi-block task, the default of its blocks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<RetryPolicy>,
+    /// Names and values to find the task by in `GET /v1/tasks`, such as
+    /// `{"customer": "acme"}`. At most [`MAX_LABELS`]; a name is a letter, then letters,
+    /// digits, `_`, `-` or `.`. A task with a plan has them, not its blocks.
+    #[serde(default, skip_serializing_if = "Labels::is_empty")]
+    pub labels: Labels,
 }
 
 /// How a task's (or block's) failed attempts are retried. Unset fields come from the level
@@ -350,6 +384,9 @@ pub struct TaskView {
     /// The signal a sleeping execution waits for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awaiting_signal: Option<String>,
+    /// Its submitter's labels.
+    #[serde(default, skip_serializing_if = "Labels::is_empty")]
+    pub labels: Labels,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
@@ -401,6 +438,7 @@ impl KeyRecord {
             children: Vec::new(),
             signals: Vec::new(),
             awaiting_signal: None,
+            labels: Labels::new(),
         }
     }
 }
@@ -582,6 +620,111 @@ pub struct TaskRecord {
     /// Its inbox and what it waits for; `None` without either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signals: Option<TaskSignals>,
+    #[serde(default, skip_serializing_if = "Labels::is_empty")]
+    pub labels: Labels,
+}
+
+impl TaskRecord {
+    /// The task as `GET /v1/tasks` lists it; `None` for a block execution, which is part
+    /// of its task.
+    pub fn summary(&self) -> Option<TaskSummary> {
+        if self.parent_id.is_some() {
+            return None;
+        }
+        Some(TaskSummary {
+            id: self.id,
+            queue: self.queue.clone(),
+            state: self.state,
+            graph: false,
+            labels: self.labels.clone(),
+            idempotency_key: self.idempotency_key.clone(),
+            attempt: self.attempt,
+            max_attempts: self.max_attempts,
+            priority: self.priority,
+            created_at_ms: self.created_at_ms,
+            finished_at_ms: self.finished_at_ms,
+            error: self.error.clone(),
+        })
+    }
+}
+
+/// A page of `GET /v1/tasks`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskPage {
+    /// Newest first.
+    pub tasks: Vec<TaskSummary>,
+    /// Pass as `after` for the next page; absent on the last one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+/// Which tasks `GET /v1/tasks` lists; every filter set must match.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskFilter {
+    pub queue: Option<String>,
+    /// In one of these states; any state when empty.
+    pub states: Vec<TaskState>,
+    /// With each of these labels.
+    pub labels: Labels,
+    /// With an idempotency key that starts with this.
+    pub idempotency_prefix: Option<String>,
+    /// Created at or after (unix ms).
+    pub since_ms: Option<u64>,
+    /// Created before (unix ms).
+    pub until_ms: Option<u64>,
+}
+
+impl TaskFilter {
+    /// The filter as query parameters of `GET /v1/tasks`.
+    pub fn query_pairs(&self) -> Vec<(String, String)> {
+        let mut pairs = Vec::new();
+        if let Some(q) = &self.queue {
+            pairs.push(("queue".to_owned(), q.clone()));
+        }
+        if !self.states.is_empty() {
+            let states: Vec<&str> = self.states.iter().map(|s| s.as_str()).collect();
+            pairs.push(("state".to_owned(), states.join(",")));
+        }
+        for (name, value) in &self.labels {
+            pairs.push((format!("label.{name}"), value.clone()));
+        }
+        if let Some(p) = &self.idempotency_prefix {
+            pairs.push(("idempotency_prefix".to_owned(), p.clone()));
+        }
+        if let Some(ms) = self.since_ms {
+            pairs.push(("since_ms".to_owned(), ms.to_string()));
+        }
+        if let Some(ms) = self.until_ms {
+            pairs.push(("until_ms".to_owned(), ms.to_string()));
+        }
+        pairs
+    }
+}
+
+/// A task as `GET /v1/tasks` lists it. Kept for the list's retention
+/// (`TASK_LIST_RETENTION_SECS`), long after the task itself is removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskSummary {
+    pub id: TaskId,
+    pub queue: String,
+    pub state: TaskState,
+    /// True for a task with a plan.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub graph: bool,
+    #[serde(default, skip_serializing_if = "Labels::is_empty")]
+    pub labels: Labels,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+    /// For a task with a plan: 0.
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub priority: u8,
+    /// Milliseconds since the Unix epoch.
+    pub created_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Most children one spawn call may create. A larger fan-out is sent in several calls,
@@ -829,6 +972,28 @@ pub struct GraphRecord {
     /// Signals sent to the task, for all of its blocks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbox: Option<Inbox>,
+    #[serde(default, skip_serializing_if = "Labels::is_empty")]
+    pub labels: Labels,
+}
+
+impl GraphRecord {
+    /// The task as `GET /v1/tasks` lists it.
+    pub fn summary(&self) -> TaskSummary {
+        TaskSummary {
+            id: self.id,
+            queue: self.queue.clone(),
+            state: self.state,
+            graph: true,
+            labels: self.labels.clone(),
+            idempotency_key: self.idempotency_key.clone(),
+            attempt: 0,
+            max_attempts: self.max_attempts.unwrap_or(0),
+            priority: self.priority,
+            created_at_ms: self.created_at_ms,
+            finished_at_ms: self.finished_at_ms,
+            error: self.error.clone(),
+        }
+    }
 }
 
 /// A state change the scheduler asks the store to persist. Applied in order.
@@ -863,6 +1028,10 @@ pub enum Change {
     DeadLetter(Box<DeadLetter>),
     /// An operator acted on a queue.
     Audit(Box<AuditEntry>),
+    /// A task for `GET /v1/tasks` to list: written when the task is created, and again
+    /// with its final state when it is removed. In between, the list reads its state from
+    /// the task itself, so running and finishing it write nothing more.
+    ListTask(Box<TaskSummary>),
 }
 
 /// A task or multi-block task as the store holds it.

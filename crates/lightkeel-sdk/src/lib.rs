@@ -23,6 +23,6 @@ pub use lightkeel_core::{
     BlockSpec, BlockState, BlockView, Checkpoint, ChildGroup, ChildrenPage, EffectiveRetry,
     FailedBlock, Failure, Join, LeasedTask, NodeStatus, OnFailure, Outcome, ParallelSpec,
     ParentClose, QueueConfig, QueueStats, RetryPolicy, Signal, SignalAck, SignalRequest, SpawnedBy,
-    Step, SubmitRequest, TaskId, TaskState, TaskView,
+    Step, SubmitRequest, TaskFilter, TaskId, TaskPage, TaskState, TaskSummary, TaskView,
 };
 pub use worker::{Handler, HandlerError, TaskContext, Worker, WorkerConfig};
