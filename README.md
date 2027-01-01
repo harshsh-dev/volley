@@ -1,4 +1,9 @@
-# Lightkeel
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/logo-dark.svg">
+    <img src="docs/img/logo.svg" alt="Lightkeel" width="360">
+  </picture>
+</h1>
 
 [![CI](https://github.com/lightkeel/lightkeel/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lightkeel/lightkeel/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/lightkeel/lightkeel)](https://github.com/lightkeel/lightkeel/releases)

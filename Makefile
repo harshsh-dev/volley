@@ -10,7 +10,7 @@ ORCH_URL ?= http://127.0.0.1:8080
 
 .DEFAULT_GOAL := help
 .PHONY: help build fmt lint test test-db db-stop versions check up down logs image image-dev \
-        bench sdk-python sdk-go sdk-java dashboards clean
+        bench sdk-python sdk-go sdk-java dashboards logo clean
 
 help: ## List the targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -75,6 +75,9 @@ dashboards: ## Regenerate the Grafana dashboards from scripts/
 	python3 scripts/gen_dashboard.py
 	python3 scripts/gen_e2e_dashboard.py
 	python3 scripts/gen_workflow_dashboards.py
+
+logo: ## Regenerate the logo in docs/img/ from scripts/gen_logo.py
+	python3 scripts/gen_logo.py
 
 clean: ## Remove build output
 	cargo clean
