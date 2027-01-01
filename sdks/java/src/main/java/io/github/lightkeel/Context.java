@@ -39,8 +39,14 @@ public final class Context {
     /** When the attempt times out, on {@link System#nanoTime}; only if {@link #limited}. */
     private final long deadline;
     private final boolean limited;
-    /** The lease is only known to be held up to this, after the last answered heartbeat. */
+    /**
+     * The lease is only known to be held up to this, after the last answered heartbeat.
+     * Measured here, the orchestrator's lease started a little earlier: the worker stops
+     * with a tenth of it left, so that the two never overlap.
+     */
     private volatile long heldUntil;
+    /** The handler stopped without an outcome: its retry need not wait for the lease. */
+    private volatile boolean abandoned;
     private HttpClient calls;
     /** The thread running the handler, to interrupt when the attempt has to stop. */
     private Thread runner;
@@ -56,7 +62,7 @@ public final class Context {
         this.calls = calls;
         this.limited = leased.hasNonNull("deadline_in_ms");
         this.deadline = received + TimeUnit.MILLISECONDS.toNanos(leased.path("deadline_in_ms").asLong());
-        this.heldUntil = received + TimeUnit.MILLISECONDS.toNanos(leased.path("lease_ms").asLong());
+        this.heldUntil = received + fenceNanos();
         for (JsonNode c : leased.path("checkpoints")) {
             saved.put(c.path("name").asText(), c.path("output"));
         }
@@ -404,7 +410,19 @@ public final class Context {
     }
 
     void held(long sentAt) {
-        heldUntil = sentAt + TimeUnit.MILLISECONDS.toNanos(leaseMs());
+        heldUntil = sentAt + fenceNanos();
+    }
+
+    private long fenceNanos() {
+        return TimeUnit.MILLISECONDS.toNanos(leased.path("lease_ms").asLong()) / 10 * 9;
+    }
+
+    boolean abandoned() {
+        return abandoned;
+    }
+
+    void abandon() {
+        abandoned = true;
     }
 
     synchronized void bind(Thread thread) {

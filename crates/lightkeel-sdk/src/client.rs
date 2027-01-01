@@ -99,6 +99,10 @@ struct HeartbeatResponse {
     cancel_requested: bool,
 }
 
+/// A worker that could not reach the orchestrator to say it stopped an attempt does not wait
+/// long: the lease runs out by itself.
+const STOPPED_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// HTTP client for the orchestrator. Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct Client {
@@ -548,6 +552,17 @@ impl Client {
             .await?
             .1
             .cancel_requested)
+    }
+
+    /// Tells the orchestrator that this worker stopped an attempt without an outcome, so its
+    /// retry need not wait for the lease to run out.
+    pub(crate) async fn stopped(&self, id: TaskId, lease_token: u64) -> Result<(), ClientError> {
+        let req = self
+            .http
+            .post(self.url(&format!("/v1/tasks/{id}/stopped")))
+            .json(&serde_json::json!({ "lease_token": lease_token }))
+            .timeout(STOPPED_TIMEOUT);
+        self.send::<serde_json::Value>(req).await.map(|_| ())
     }
 
     /// Records a completed sub-block. Returns whether cancellation was requested.

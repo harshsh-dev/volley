@@ -246,6 +246,21 @@ public final class Worker implements AutoCloseable {
                 deadline.cancel(false);
             }
         }
+        if (ctx.abandoned()) {
+            stopped(ctx);
+        }
+    }
+
+    /**
+     * Tells the orchestrator that this attempt has stopped without an outcome. Best effort: when
+     * it cannot be reached, the attempt counts as stopped once its lease has run out.
+     */
+    private static void stopped(Context ctx) {
+        try {
+            ctx.post("stopped", com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode());
+        } catch (RuntimeException e) {
+            LOG.log(Level.DEBUG, "could not say " + ctx.id() + " stopped; its lease runs out instead: " + e.getMessage());
+        }
     }
 
     private static void timeOut(Context ctx) {
@@ -257,7 +272,7 @@ public final class Worker implements AutoCloseable {
     private static void fence(Context ctx) {
         if (!ctx.lost() && System.nanoTime() - ctx.heldUntil() >= 0) {
             LOG.log(Level.WARNING, "no heartbeat of " + ctx.id()
-                    + " answered for the whole lease; stopping it, as another worker may have it");
+                    + " answered within the lease; stopping it, as another worker may have it");
             ctx.lose();
             ctx.interruptHandler();
         }
@@ -310,13 +325,16 @@ public final class Worker implements AutoCloseable {
             LOG.log(Level.DEBUG, name + " sleeps (task " + ctx.taskId() + "); the worker is free");
             return null;
         } catch (LeaseLostException e) {
+            ctx.abandon();
             return null;
         } catch (Throwable e) {
             if (ctx.lost()) {
+                ctx.abandon();
                 return null;
             }
             if (ctx.timedOut()) {
                 LOG.log(Level.WARNING, name + " timed out (task " + ctx.taskId() + ", attempt " + ctx.attempt() + "): " + e);
+                ctx.abandon();
                 return null;
             }
             boolean fatal = e instanceof FatalException;
@@ -347,6 +365,8 @@ public final class Worker implements AutoCloseable {
                 return;
             } catch (OrchestratorException e) {
                 if (e.leaseLost()) {
+                    // It timed out meanwhile, say: the handler has stopped all the same.
+                    ctx.abandon();
                     return;
                 }
                 if (e.rejected()) {
@@ -367,5 +387,7 @@ public final class Worker implements AutoCloseable {
             Client.sleep(backoff);
             backoff = Math.min(backoff * 2, 2000);
         }
+        // The lease was lost before the outcome got through: the attempt has stopped.
+        ctx.abandon();
     }
 }

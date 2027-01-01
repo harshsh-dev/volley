@@ -825,8 +825,11 @@ async fn execute<H: Handler>(
         };
         let mut work = handler_task;
         // The lease is only known to be held up to `lease` after the last acknowledged
-        // heartbeat; past that, another worker may have the execution.
-        let mut held_until = granted + lease;
+        // heartbeat; past that, another worker may have the execution. Measured here from
+        // when the lease arrived, or a heartbeat was sent, the orchestrator's lease started a
+        // little earlier: stopping with a tenth of it left keeps the two from overlapping.
+        let fence = lease * 9 / 10;
+        let mut held_until = granted + fence;
 
         let result = loop {
             tokio::select! {
@@ -848,27 +851,38 @@ async fn execute<H: Handler>(
                 () = tokio::time::sleep_until(held_until) => {
                     tracing::warn!(
                         lease_ms = task.lease_ms,
-                        "no heartbeat acknowledged for the whole lease; stopping, as another worker may have the execution"
+                        "no heartbeat acknowledged within the lease; stopping, as another worker may have the execution"
                     );
                     break None;
                 }
-                _ = heartbeat.tick() => match client.heartbeat(task.id, task.lease_token).await {
-                    Ok(cancel) => {
-                        held_until = tokio::time::Instant::now() + lease;
-                        if cancel {
-                            let _ = cancel_tx.send(true);
+                _ = heartbeat.tick() => {
+                    let sent = tokio::time::Instant::now();
+                    // A heartbeat that hangs must not hold up the deadline or the fence.
+                    let limit = deadline.map_or(held_until, |d| d.min(held_until));
+                    let beat = client.heartbeat(task.id, task.lease_token);
+                    match tokio::time::timeout_at(limit, beat).await {
+                        Ok(Ok(cancel)) => {
+                            held_until = sent + fence;
+                            if cancel {
+                                let _ = cancel_tx.send(true);
+                            }
                         }
+                        Ok(Err(err)) if err.is_lease_lost() => {
+                            tracing::warn!("lease lost; abandoning execution");
+                            break None;
+                        }
+                        Ok(Err(err)) => tracing::warn!(%err, "heartbeat failed"),
+                        Err(_) => tracing::warn!("heartbeat got no answer in time"),
                     }
-                    Err(err) if err.is_lease_lost() => {
-                        tracing::warn!("lease lost; abandoning execution");
-                        break None;
-                    }
-                    Err(err) => tracing::warn!(%err, "heartbeat failed"),
-                },
+                }
             }
         };
         drop(work);
-        let Some(result) = result else { return };
+        let Some(result) = result else {
+            // The handler is stopped: its retry need not wait for the lease to run out.
+            confirm_stopped(&client, &task).await;
+            return;
+        };
 
         let span = tracing::Span::current();
         if let Err(e) = &result
@@ -897,6 +911,7 @@ async fn execute<H: Handler>(
             && e.lease_lost
         {
             tracing::warn!("lease lost during a sub-block; abandoning execution");
+            confirm_stopped(&client, &task).await;
             return;
         }
         let duration_ms = started.elapsed().as_millis() as u64;
@@ -944,6 +959,14 @@ async fn execute<H: Handler>(
     .await;
 }
 
+/// Tells the orchestrator that this attempt has stopped without an outcome. Best effort: when
+/// it cannot be reached, the attempt counts as stopped once its lease has run out.
+async fn confirm_stopped(client: &Client, task: &LeasedTask) {
+    if let Err(err) = client.stopped(task.id, task.lease_token).await {
+        tracing::debug!(%err, "could not say the attempt stopped; its lease runs out instead");
+    }
+}
+
 /// Aborts the handler's task when dropped: when the attempt stops early, and when the
 /// execution itself is dropped (the worker shuts down).
 struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
@@ -977,6 +1000,8 @@ async fn report(client: &Client, task: &LeasedTask, mut outcome: Outcome) {
                     tracing::info!("lease no longer held; an earlier report was probably recorded");
                 } else {
                     tracing::warn!("lease lost before the outcome was reported");
+                    // It timed out meanwhile, say: the handler has stopped all the same.
+                    confirm_stopped(client, task).await;
                 }
                 return;
             }

@@ -51,6 +51,11 @@ public final class Task {
         return json.path("archived").asBoolean(false);
     }
 
+    /** Its retry waits until the attempt that timed out has stopped. */
+    public boolean stopping() {
+        return json.path("stopping").asBoolean(false);
+    }
+
     /** The retry policy in effect, every field resolved; null if not shown. */
     public JsonNode retry() {
         JsonNode retry = json.get("retry");

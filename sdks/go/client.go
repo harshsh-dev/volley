@@ -147,6 +147,8 @@ type Task struct {
 	Retry *RetryPolicy `json:"retry"`
 	// NextRetryAtMs: while the task waits for a retry, when it starts (unix ms).
 	NextRetryAtMs int64 `json:"next_retry_at_ms"`
+	// Stopping: its retry waits until the attempt that timed out has stopped.
+	Stopping bool `json:"stopping"`
 	// AwaitingSignal is the name of the signal it waits for, if it does.
 	AwaitingSignal string `json:"awaiting_signal"`
 	// Labels are its submitter's, see Request.Labels.
@@ -268,6 +270,9 @@ type QueueConfig struct {
 	RetryBackoffMs int64 `json:"retry_backoff_ms,omitempty"`
 	// IdempotencyTTLMs: how long after a task finished its idempotency key still returns it.
 	IdempotencyTTLMs *int64 `json:"idempotency_ttl_ms,omitempty"`
+	// OverlapAttempts lets a retry start while the attempt before it may still run. By
+	// default a retry waits until its worker says the attempt stopped, or its lease ran out.
+	OverlapAttempts bool `json:"overlap_attempts,omitempty"`
 }
 
 // ConfigureQueue creates a queue or replaces its settings.

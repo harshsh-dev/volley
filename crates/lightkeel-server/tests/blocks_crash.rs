@@ -270,14 +270,18 @@ async fn orchestrator_crash_mid_block() {
     server.wait().unwrap();
 }
 
-/// Records under which execution ids each request ran.
+/// Records under which execution ids each request ran, and how often each execution ran.
 #[derive(Default)]
-struct Seen(Mutex<HashMap<u64, HashSet<TaskId>>>);
+struct Seen(
+    Mutex<HashMap<u64, HashSet<TaskId>>>,
+    Mutex<HashMap<TaskId, u32>>,
+);
 
 impl Handler for Seen {
     async fn handle(&self, ctx: TaskContext) -> Result<Value, HandlerError> {
         let i = ctx.payload.as_u64().unwrap();
         self.0.lock().unwrap().entry(i).or_default().insert(ctx.id);
+        *self.1.lock().unwrap().entry(ctx.id).or_default() += 1;
         Ok(Value::Null)
     }
 }
@@ -368,8 +372,14 @@ async fn an_unconfirmed_task_never_runs_under_two_ids() {
         .values()
         .filter(|ids| ids.len() > 1)
         .count();
-    eprintln!("{resubmitted} submits sent again; {twice} tasks ran under two ids");
+    // Leases are saved before a worker gets them, so the crash hands none out again while its
+    // worker still runs it.
+    let ran_again = seen.1.lock().unwrap().values().filter(|n| **n > 1).count();
+    eprintln!(
+        "{resubmitted} submits sent again; {twice} tasks ran under two ids; {ran_again} ran twice"
+    );
     assert_eq!(twice, 0);
+    assert_eq!(ran_again, 0);
 
     worker.abort();
     server.kill().unwrap();

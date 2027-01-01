@@ -827,10 +827,14 @@ mod timeouts {
             "a timed-out attempt is retried"
         );
         assert!(v.error.unwrap().contains("timeout_ms (500 ms)"));
+        assert!(v.stopping, "the retry waits for the attempt to stop");
         assert!(matches!(
             s.heartbeat(id, lease.lease_token, ms(501)),
             Err(Error::LeaseLost(_))
         ));
+        // The worker learns it and stops the handler.
+        s.stopped(id, lease.lease_token, ms(501)).unwrap();
+        assert!(!view(&s, id).stopping);
 
         s.tick(ms(700));
         let second = s.poll("q", 1, ms(700)).pop().unwrap();

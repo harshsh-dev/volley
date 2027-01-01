@@ -107,8 +107,9 @@ async fn handle(&self, ctx: TaskContext) -> Result<Value, HandlerError> {
 }
 ```
 
-`ctx.remaining()` tells the time left and `ctx.timeout_for(own)` the timeout to give another client. See
-[timeouts](../../docs/BLOCKS.md#timeouts).
+`ctx.remaining()` tells the time left and `ctx.timeout_for(own)` the timeout to give another client. A
+handler stopped at its deadline is reported as stopped, so that its retry need not wait for the lease to
+run out. See [timeouts](../../docs/BLOCKS.md#timeouts).
 
 ## Rate limits
 

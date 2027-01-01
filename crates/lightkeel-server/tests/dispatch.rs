@@ -1,4 +1,5 @@
-//! Workers only get tasks whose submit a crash can no longer undo.
+//! Workers only get tasks whose submit a crash can no longer undo, and, unless the queue
+//! allows attempts to overlap, whose lease a crash can no longer undo either.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use std::sync::Arc;
@@ -70,13 +71,19 @@ async fn an_uncommitted_task_reaches_a_waiting_worker_once_committed() {
 #[tokio::test]
 async fn committed_work_continues_while_the_store_is_stuck() {
     let (st, gate) = server(true);
+    // Only leases that need not be saved first: see the test below for the others.
+    let overlap = QueueConfig {
+        overlap_attempts: true,
+        ..QueueConfig::default()
+    };
+    st.run(|inner, _| inner.sched.configure_queue("q", overlap).unwrap());
     let plan = Step::sequence([Step::block("a"), Step::block("b")]);
     submit(&st, Some(plan));
     st.flush().await.unwrap();
     gate.send(false).unwrap();
     submit(&st, None); // not committed
 
-    let mut tasks = st.lease("q", 10);
+    let mut tasks = st.lease("q", 10).await;
     assert_eq!(tasks.len(), 1);
     let a = tasks.remove(0);
     let done = Outcome::Success {
@@ -88,9 +95,35 @@ async fn committed_work_continues_while_the_store_is_stuck() {
             .complete(a.id, a.lease_token, done, now)
             .unwrap();
     });
-    let tasks = st.lease("q", 10);
+    let tasks = st.lease("q", 10).await;
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].block.as_deref(), Some("b"));
+}
+
+#[tokio::test]
+async fn a_lease_reaches_the_worker_only_once_it_is_saved() {
+    let (st, gate) = server(true);
+    let id = submit(&st, None);
+    st.flush().await.unwrap();
+    gate.send(false).unwrap();
+
+    // The submit is saved, the lease is not: the worker waits.
+    let leasing = tokio::spawn({
+        let st = Arc::clone(&st);
+        async move { st.lease("q", 10).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!leasing.is_finished(), "the lease is not saved yet");
+    assert_eq!(
+        st.run(|inner, _| inner.sched.get(id).unwrap().state),
+        lightkeel_core::TaskState::Running,
+        "taken in memory meanwhile, so no other worker gets it"
+    );
+
+    gate.send(true).unwrap();
+    let tasks = leasing.await.unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].id, id);
 }
 
 /// Another orchestrator has taken over the database.
@@ -134,5 +167,5 @@ async fn a_replaced_orchestrator_stops_and_says_so() {
     }
     assert!(started.elapsed() < Duration::from_secs(5), "no timeout");
     assert_eq!(health().await, 503);
-    assert!(st.lease("q", 10).is_empty());
+    assert!(st.lease("q", 10).await.is_empty());
 }

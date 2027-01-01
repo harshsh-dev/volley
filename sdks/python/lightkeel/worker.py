@@ -148,7 +148,12 @@ class Context:
         #: stopped.
         self.deadline: Optional[float] = None if left is None else received + left / 1000
         # The lease is only known to be held up to this, after the last answered heartbeat.
-        self._held_until = received + self._lease
+        # Measured here, the orchestrator's lease started a little earlier: stopping with a
+        # tenth of it left keeps the two from overlapping.
+        self._fence = self._lease * 0.9
+        self._held_until = received + self._fence
+        # The handler stopped without an outcome: its retry need not wait for the lease.
+        self._abandoned = False
 
     @property
     def cancelled(self) -> bool:
@@ -321,6 +326,15 @@ class Context:
         self._timed_out = True
         self._stop.set()
 
+    def _stopped(self) -> None:
+        """Tells the orchestrator that this attempt has stopped without an outcome. Best
+        effort: when it cannot be reached, the attempt counts as stopped once its lease has
+        run out."""
+        try:
+            self._post("stopped")
+        except Exception as err:  # noqa: BLE001 - nothing more to do about it
+            log.debug("could not say %s stopped; its lease runs out instead: %s", self.id, err)
+
     def _post(self, action: str, **body: Any) -> Any:
         body["lease_token"] = self.fencing_token
         return self._client._call("POST", f"/v1/tasks/{self.id}/{action}", body, self.traceparent)
@@ -468,6 +482,8 @@ class Worker:
                     self._report(ctx, outcome)
             finally:
                 self._heartbeats.remove(beat)
+            if ctx._abandoned:
+                ctx._stopped()
         except Exception:
             log.exception("unexpected error; the task is retried once its lease ends")
         finally:
@@ -494,10 +510,12 @@ class Worker:
             log.info("%s sleeps; the worker is free", name, extra=where)
             return None
         except LeaseLost:
+            ctx._abandoned = True
             return None
         except Exception as err:
             if ctx.timed_out:
                 log.warning("%s timed out (attempt %d): %r", name, ctx.attempt, err, extra=where)
+                ctx._abandoned = True
                 return None
             fatal = isinstance(err, FatalError)
             log.warning("%s failed (attempt %d): %r", name, ctx.attempt, err, extra=where, exc_info=not fatal)
@@ -517,6 +535,8 @@ class Worker:
                 return
             except OrchestratorError as err:
                 if isinstance(err, ApiError) and err.lease_lost:
+                    # It timed out meanwhile, say: the handler has stopped all the same.
+                    ctx._abandoned = True
                     return
                 if isinstance(err, ApiError) and err.rejected:
                     log.warning("the orchestrator refused the outcome: %s", err)
@@ -531,6 +551,8 @@ class Worker:
                     return
             time.sleep(backoff)
             backoff = min(backoff * 2, 2.0)
+        # The lease was lost before the outcome got through: the attempt has stopped.
+        ctx._abandoned = True
 
 
 async def _within(work: Any, seconds: Optional[float]) -> Any:
@@ -609,7 +631,7 @@ class _Heartbeats:
                     continue
                 if time.monotonic() >= ctx._held_until:
                     log.warning(
-                        "no heartbeat of %s answered for the whole lease; stopping it, as another worker may have it",
+                        "no heartbeat of %s answered within the lease; stopping it, as another worker may have it",
                         ctx.id,
                     )
                     ctx._lose()
@@ -618,7 +640,7 @@ class _Heartbeats:
             try:
                 if ctx._post("heartbeat").get("cancel_requested"):
                     ctx._stop.set()
-                ctx._held_until = sent + ctx._lease
+                ctx._held_until = sent + ctx._fence
             except OrchestratorError as err:
                 lost = isinstance(err, ApiError) and err.lease_lost
                 log.warning("heartbeat of %s failed: %s", ctx.id, err)

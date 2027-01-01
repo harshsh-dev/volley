@@ -152,6 +152,20 @@ pub fn log(event: &Event) {
             total = *total,
             "the activity ran out of time"
         ),
+        Event::AttemptStopped {
+            run,
+            queue,
+            waited,
+            confirmed,
+        } => activity!(
+            info,
+            run,
+            queue,
+            "stopped",
+            waited_ms = waited.as_millis() as u64,
+            confirmed = *confirmed,
+            "the attempt that timed out has stopped; its retry may start"
+        ),
         Event::LeaseExpired { run, queue } => activity!(
             warn,
             run,

@@ -358,12 +358,40 @@ impl AppState {
     /// effects would repeat under different idempotency keys. Only the submit matters: later
     /// blocks of a task get the same ids when they are created again, and a lost lease just
     /// means the same execution is handed out again.
-    pub fn lease(&self, queue: &str, max: usize) -> Vec<LeasedTask> {
+    ///
+    /// Unless the queue has `overlap_attempts`, the leases themselves are saved before the
+    /// worker gets them, too. A lease lost in a crash would put the task back in the queue
+    /// while its worker still runs it, and hand it to a second worker. If the store cannot
+    /// save them in time, the worker gets nothing; the leases expire and the tasks are handed
+    /// out again.
+    pub async fn lease(&self, queue: &str, max: usize) -> Vec<LeasedTask> {
         if !self.is_serving() {
             return Vec::new(); // the leader hands them out
         }
         let committed = self.committed.load(Ordering::Acquire);
-        self.run(|inner, now| inner.sched.poll_submitted(queue, max, committed, now))
+        let (tasks, overlap) = self.run(|inner, now| {
+            let overlap = inner
+                .sched
+                .queue_config(queue)
+                .is_some_and(|c| c.overlap_attempts);
+            let tasks = inner.sched.poll_submitted(queue, max, committed, now);
+            (tasks, overlap)
+        });
+        if tasks.is_empty() || overlap || self.persist.is_none() {
+            return tasks;
+        }
+        // Batches are committed in order: this one holds the leases.
+        match self.flush().await {
+            Ok(()) => tasks,
+            Err(NotDurable) => {
+                tracing::warn!(
+                    queue,
+                    count = tasks.len(),
+                    "leases not saved in time; they expire and the tasks are handed out again"
+                );
+                Vec::new()
+            }
+        }
     }
 
     /// When a poll that `lease` gave nothing should try again because of a rate limit.
@@ -690,6 +718,7 @@ impl AppState {
                 Event::Signalled { woke, .. } => wake_pollers |= *woke > 0,
                 Event::Started { .. }
                 | Event::Retrying { .. }
+                | Event::AttemptStopped { .. }
                 | Event::Checkpointed { .. }
                 | Event::TimedOut { .. }
                 | Event::Sleeping { .. }

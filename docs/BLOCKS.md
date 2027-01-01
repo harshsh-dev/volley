@@ -176,7 +176,31 @@ stopped, so at the deadline its result is dropped.
 
 **Cut off from the orchestrator.** A lease is only known to be held up to `lease_ms` after the last
 heartbeat that was answered. After that, another worker may have the execution, so every SDK stops the
-handler, as for a lost lease, also when it cannot reach the orchestrator at all. Deadlines are stored with the execution and survive restarts;
+handler, as for a lost lease, also when it cannot reach the orchestrator at all. It stops with a tenth of
+the lease left, since its own count starts when it sent the heartbeat, a little after the orchestrator's.
+
+**One attempt at a time.** A retry starts only once the attempt before it has stopped, so that two
+attempts of one execution never run at once, and a failure step never runs beside the block it undoes.
+After a timeout the execution waits (`"stopping": true` in its status) until one of these:
+
+- its worker says it stopped the handler: `POST /v1/tasks/{id}/stopped` with the lease token. Every SDK
+  sends it, after a deadline, a lost lease or a lease it could not keep. The retry then waits its backoff
+  only, not the lease;
+- `lease_ms` has passed since its last heartbeat: a worker that heard nothing for that long has stopped.
+
+Only then does its backoff begin, and until then it keeps its concurrency key, so the next task of the
+key does not start either. A cancel meanwhile ends it as cancelled once it has stopped, and only then
+do its [failure steps](#when-a-task-fails-on_failure) start. A worker that says it stopped an attempt which is still
+running gives it back at once: it is queued again (or fails, with no attempts left, or ends as cancelled
+after a cancel), without waiting for its lease to run out. For the same reason the orchestrator saves a
+lease before it hands it to a worker, so that a restart cannot hand it out a second time.
+
+A queue with `"overlap_attempts": true` skips the wait: a retry starts after its backoff alone, and
+leases are handed out before they are saved, which is faster but may run an execution twice after a
+crash. It suits handlers that are safe to run twice at once. `lightkeel_attempt_stop_wait_seconds{queue}`
+shows how long retries waited for the attempt before them to stop.
+
+Deadlines are stored with the execution and survive restarts;
 `lightkeel_task_timeouts_total{queue,block,kind}` counts them (`kind` is `attempt` or `total`; `block` is the queue for a task without a plan). Time spent waiting to
 start is limited by `start_deadline_ms` instead.
 
@@ -340,6 +364,7 @@ in [benchmarks](benchmarks.md).
 | `lightkeel_task_graph_total_seconds{state}` | Submit to terminal state for those tasks |
 | `lightkeel_checkpoints_total{queue}` | Sub-block checkpoints recorded |
 | `lightkeel_child_joins_total{queue,outcome}` | Groups of child tasks whose join was decided |
+| `lightkeel_attempt_stop_wait_seconds{queue}` | How long a retry waited for the attempt before it to stop |
 
 Blocks also count as executions in all the per-queue metrics. Traces: every block runs in the trace of
 the submit call (`execute <queue> <block>` spans), with a `sub-block <name>` span per sub-block.

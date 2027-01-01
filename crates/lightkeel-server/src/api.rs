@@ -58,6 +58,7 @@ pub fn router_with_token(state: Arc<AppState>, token: Option<String>) -> Router 
         .route("/v1/tasks/{id}/signals", post(signal))
         .route("/v1/tasks/{id}/await-signal", post(await_signal))
         .route("/v1/tasks/{id}/heartbeat", post(heartbeat))
+        .route("/v1/tasks/{id}/stopped", post(stopped))
         .route("/v1/tasks/{id}/complete", post(complete))
         .route("/v1/tasks/{id}/checkpoint", post(checkpoint))
         .route("/v1/tasks/{id}/sleep", post(sleep))
@@ -1325,6 +1326,16 @@ async fn heartbeat(
     }))
 }
 
+/// A worker stopped an attempt without an outcome (see `Scheduler::stopped`).
+async fn stopped(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<TaskId>,
+    Json(body): Json<LeaseBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    st.run(|inner, now| inner.sched.stopped(id, body.lease_token, now))?;
+    Ok(Json(serde_json::json!({})))
+}
+
 #[derive(Deserialize)]
 struct CheckpointBody {
     lease_token: u64,
@@ -1517,7 +1528,7 @@ async fn poll(State(st): State<Arc<AppState>>, Json(body): Json<PollBody>) -> Js
         let tasks = if max == 0 {
             Vec::new()
         } else {
-            st.lease(&body.queue, max)
+            st.lease(&body.queue, max).await
         };
         if !tasks.is_empty() || Instant::now() >= deadline {
             // Only real queues get their own metric; any name would grow memory for good.

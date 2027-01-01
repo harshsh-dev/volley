@@ -256,10 +256,14 @@ class Client:
         url = os.environ.get("ORCH_URL", "http://localhost:8080")
         return cls(url, token=os.environ.get("API_TOKEN"))
 
-    def configure_queue(self, name: str, **config: int) -> Dict[str, int]:
+    def configure_queue(self, name: str, **config: Any) -> Dict[str, Any]:
         """Creates or replaces a queue's settings: ``max_running``, ``max_per_key``,
-        ``lease_ms``, ``max_attempts``, ``retry_backoff_ms``, ``idempotency_ttl_ms``. What is
-        left out gets its default."""
+        ``lease_ms``, ``max_attempts``, ``retry_backoff_ms``, ``idempotency_ttl_ms`` and
+        ``overlap_attempts``. What is left out gets its default.
+
+        ``overlap_attempts=True`` lets a retry start while the attempt before it may still
+        run. By default a retry waits until its worker says the attempt stopped, or its
+        lease ran out."""
         return self._call("PUT", f"/v1/queues/{quote(name, safe='')}", config)
 
     def queues(self) -> List[Dict[str, Any]]:

@@ -81,10 +81,14 @@ public final class Client {
 
     /**
      * Creates a queue or replaces its settings: {@code max_running}, {@code max_per_key},
-     * {@code lease_ms}, {@code max_attempts}, {@code retry_backoff_ms}. What is left out gets its
-     * default.
+     * {@code lease_ms}, {@code max_attempts}, {@code retry_backoff_ms} and
+     * {@code overlap_attempts}. What is left out gets its default.
+     *
+     * <p>{@code overlap_attempts: true} lets a retry start while the attempt before it may still
+     * run. By default a retry waits until its worker says the attempt stopped, or its lease ran
+     * out.
      */
-    public void configureQueue(String name, Map<String, ? extends Number> settings) {
+    public void configureQueue(String name, Map<String, ?> settings) {
         call("PUT", "/v1/queues/" + encode(name), mapper.valueToTree(settings), null);
     }
 
