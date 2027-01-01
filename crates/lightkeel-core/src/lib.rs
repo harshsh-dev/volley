@@ -26,6 +26,8 @@ pub use validate::label_name;
 #[cfg(test)]
 mod dead_letter_tests;
 #[cfg(test)]
+mod deadline_tests;
+#[cfg(test)]
 mod fanout_tests;
 #[cfg(test)]
 mod graph_tests;

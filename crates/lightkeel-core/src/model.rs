@@ -466,6 +466,17 @@ pub struct LeasedTask {
     /// downstream systems that can reject writes from a stale holder.
     pub lease_token: u64,
     pub lease_ms: u64,
+    /// When this attempt times out (`timeout_ms`), in ms since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_deadline_ms: Option<u64>,
+    /// When all attempts together time out (`max_duration_ms`), in ms since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_deadline_ms: Option<u64>,
+    /// Time left until the earlier of the two, counted from when the lease was granted.
+    /// Workers stop the handler when it has passed, without waiting to hear it from the
+    /// orchestrator; relative, so it does not depend on the worker's clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_in_ms: Option<u64>,
     /// How long this attempt was ready before a worker took it.
     #[serde(default)]
     pub queue_wait_ms: u64,

@@ -2447,6 +2447,11 @@ impl Scheduler {
                 Some((g, _)) => (g.payload.get(), g.result_map()),
                 None => (Value::Null, Map::new()),
             };
+            let limits = task.limits.as_ref();
+            let deadlines = limits.map(|l| l.record(self.clock)).unwrap_or_default();
+            let deadline_in = limits
+                .and_then(|l| l.earliest())
+                .map(|d| duration_ms(d.saturating_duration_since(now)));
             out.push(LeasedTask {
                 id,
                 queue: task.queue.clone(),
@@ -2454,6 +2459,9 @@ impl Scheduler {
                 payload: task.payload.get(),
                 lease_token: token,
                 lease_ms,
+                attempt_deadline_ms: deadlines.attempt_deadline_ms,
+                total_deadline_ms: deadlines.total_deadline_ms,
+                deadline_in_ms: deadline_in,
                 queue_wait_ms: duration_ms(queue_wait),
                 trace_context: task.trace_context.clone(),
                 parent_id: task.parent.map(|(g, _)| g),

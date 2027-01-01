@@ -14,6 +14,8 @@ The [Java](java), [Python](python) and [Go](go) SDKs work the same way. The Rust
 | Fail without another try | `throw new FatalException("...")` | `raise FatalError("...")` | `return nil, lightkeel.Fatal(err)` |
 | In an `on_failure` step: what went wrong | `ctx.failure()` | `ctx.failure` | `e.Failure` |
 | Was the task cancelled? | `ctx.cancelled()` | `ctx.cancelled` | `ctx.Done()` |
+| Time left in the attempt ([timeouts](../docs/BLOCKS.md#timeouts)) | `ctx.remaining()`, an `Optional<Duration>` | `ctx.remaining()`, seconds or None | `e.Remaining()` |
+| Timeout for an outgoing call | `ctx.timeoutFor(Duration.ofSeconds(10))`, or `ctx.send(request, timeout, handler)` | `requests.post(url, timeout=ctx.timeout_for(10))` | `e.TimeoutFor(10 * time.Second)`, or `e.Do(req, 10*time.Second)` |
 
 What they do for you:
 

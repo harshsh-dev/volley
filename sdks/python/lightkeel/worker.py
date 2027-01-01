@@ -32,6 +32,11 @@ class LeaseLost(Exception):
     """Another worker may run this execution now. Let it pass through the handler."""
 
 
+#: Kept back from an outgoing call's timeout (seconds), so that the call fails before the
+#: attempt does and the handler can still report why.
+CALL_MARGIN = 0.05
+
+
 class Sleeping(LeaseLost):
     """Raised by :meth:`Context.sleep` once the execution sleeps, and by
     :meth:`Context.await_signal` once it waits. Let it pass through the handler: the worker
@@ -134,15 +139,55 @@ class Context:
         self._saved = _outputs(leased)
         self._stop = threading.Event()
         self._lost = False
+        self._timed_out = False
+        received = time.monotonic()
+        left = leased.get("deadline_in_ms")
+        #: When this attempt times out, on :func:`time.monotonic`: the earlier of its
+        #: ``timeout_ms`` and the end of its ``max_duration_ms``. None without a limit. Then
+        #: :attr:`cancelled` and :attr:`timed_out` turn true, and an ``async`` handler is
+        #: stopped.
+        self.deadline: Optional[float] = None if left is None else received + left / 1000
+        # The lease is only known to be held up to this, after the last answered heartbeat.
+        self._held_until = received + self._lease
 
     @property
     def cancelled(self) -> bool:
-        """The task was cancelled or the lease was lost: a long handler should stop."""
-        return self._stop.is_set()
+        """The task was cancelled, the lease was lost or the attempt timed out: a long
+        handler should stop."""
+        return self._stop.is_set() or self.timed_out
 
     def wait_cancelled(self, seconds: float) -> bool:
         """Sleeps, but wakes up when the task is cancelled. Returns :attr:`cancelled`."""
         return self._stop.wait(seconds)
+
+    @property
+    def timed_out(self) -> bool:
+        """The attempt has passed its :attr:`deadline`. The orchestrator records the timeout,
+        so an exception that the handler raises from then on is not reported."""
+        return self._timed_out or (self.deadline is not None and time.monotonic() >= self.deadline)
+
+    def remaining(self) -> Optional[float]:
+        """Seconds left until :attr:`deadline`, never below 0. None without a limit."""
+        if self.deadline is None:
+            return None
+        return max(self.deadline - time.monotonic(), 0.0)
+
+    def timeout_for(self, seconds: float) -> float:
+        """The timeout to give an outgoing call that would take ``seconds`` on its own:
+        never longer than the time left, less :data:`CALL_MARGIN`, so that the call ends
+        before the attempt does::
+
+            requests.post(url, json=body, timeout=ctx.timeout_for(10))
+
+        Raises :class:`TimeoutError`, which is retried, when less than the margin is left:
+        then make no call."""
+        left = self.remaining()
+        if left is None:
+            return seconds
+        usable = left - CALL_MARGIN
+        if usable <= 0:
+            raise TimeoutError(f"not enough time left in the attempt for the call: {int(left * 1000)} ms")
+        return min(seconds, usable)
 
     def idempotency_key(self, name: str) -> str:
         """The same on every attempt. Pass it to the system you call."""
@@ -270,6 +315,10 @@ class Context:
 
     def _lose(self) -> None:
         self._lost = True
+        self._stop.set()
+
+    def _time_out(self) -> None:
+        self._timed_out = True
         self._stop.set()
 
     def _post(self, action: str, **body: Any) -> Any:
@@ -435,7 +484,7 @@ class Worker:
                 raise LookupError(f"this worker has no handler for {name!r}")
             result = handler(ctx)
             if inspect.iscoroutine(result):
-                result = asyncio.run(result)
+                result = asyncio.run(_within(result, ctx.remaining()))
             try:
                 json.dumps(result, allow_nan=False)
             except (TypeError, ValueError) as err:
@@ -447,6 +496,9 @@ class Worker:
         except LeaseLost:
             return None
         except Exception as err:
+            if ctx.timed_out:
+                log.warning("%s timed out (attempt %d): %r", name, ctx.attempt, err, extra=where)
+                return None
             fatal = isinstance(err, FatalError)
             log.warning("%s failed (attempt %d): %r", name, ctx.attempt, err, extra=where, exc_info=not fatal)
             message = str(err) if fatal else f"{type(err).__name__}: {err}"
@@ -481,13 +533,24 @@ class Worker:
             backoff = min(backoff * 2, 2.0)
 
 
+async def _within(work: Any, seconds: Optional[float]) -> Any:
+    if seconds is None:
+        return await work
+    return await asyncio.wait_for(work, seconds)
+
+
+_BEAT, _DEADLINE = 0, 1
+
+
 class _Heartbeats:
-    """Extends the leases of all running executions from a few threads."""
+    """Extends the leases of all running executions from a few threads, and tells each at
+    its deadline, and when its lease can no longer be known to be held."""
 
     def __init__(self) -> None:
-        self._due: List[Tuple[float, int, Context]] = []
+        self._due: List[Tuple[float, int, int, int]] = []
         self._active: Dict[int, Context] = {}
         self._ids = itertools.count()
+        self._seq = itertools.count()
         self._changed = threading.Condition()
         self._stopped = False
         for i in range(4):
@@ -497,10 +560,15 @@ class _Heartbeats:
         with self._changed:
             i = next(self._ids)
             self._active[i] = ctx
-            heapq.heappush(self._due, (time.monotonic() + self._every(ctx), i, ctx))
-            if self._due[0][1] == i:
-                self._changed.notify()
+            self._push(time.monotonic() + self._every(ctx), i, _BEAT)
+            if ctx.deadline is not None:
+                self._push(ctx.deadline, i, _DEADLINE)
             return i
+
+    def _push(self, at: float, i: int, kind: int) -> None:
+        heapq.heappush(self._due, (at, next(self._seq), i, kind))
+        if self._due[0][2] == i:
+            self._changed.notify()
 
     def remove(self, i: int) -> None:
         with self._changed:
@@ -531,13 +599,26 @@ class _Heartbeats:
                     self._changed.wait(left)
                 if self._stopped:
                     return
-                _, i, ctx = heapq.heappop(self._due)
-                if i not in self._active:
+                _, _, i, kind = heapq.heappop(self._due)
+                ctx = self._active.get(i)
+                if ctx is None:
                     continue
-            lost = False
+                if kind == _DEADLINE:
+                    log.warning("%s reached its deadline; stopping it", ctx.id)
+                    ctx._time_out()
+                    continue
+                if time.monotonic() >= ctx._held_until:
+                    log.warning(
+                        "no heartbeat of %s answered for the whole lease; stopping it, as another worker may have it",
+                        ctx.id,
+                    )
+                    ctx._lose()
+                    continue
+            lost, sent = False, time.monotonic()
             try:
                 if ctx._post("heartbeat").get("cancel_requested"):
                     ctx._stop.set()
+                ctx._held_until = sent + ctx._lease
             except OrchestratorError as err:
                 lost = isinstance(err, ApiError) and err.lease_lost
                 log.warning("heartbeat of %s failed: %s", ctx.id, err)
@@ -546,5 +627,5 @@ class _Heartbeats:
                     if i in self._active:
                         ctx._lose()
                 elif i in self._active:
-                    heapq.heappush(self._due, (time.monotonic() + self._every(ctx), i, ctx))
-                    self._changed.notify()
+                    # A failed heartbeat is tried again, at the latest when the lease ends.
+                    self._push(min(time.monotonic() + self._every(ctx), ctx._held_until), i, _BEAT)

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.lang.System.Logger.Level;
+import java.net.http.HttpClient;
 import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.time.Duration;
@@ -42,6 +43,7 @@ public final class Worker implements AutoCloseable {
     private String id = "java-" + ProcessHandle.current().pid();
     private Duration pollWait = Duration.ofSeconds(20);
     private Duration drainTimeout = Duration.ofSeconds(30);
+    private HttpClient calls;
 
     private Semaphore slots;
     private ExecutorService threads;
@@ -85,6 +87,15 @@ public final class Worker implements AutoCloseable {
     /** How long {@link #close} waits for running work. Default 30 s. */
     public Worker drainTimeout(Duration value) {
         drainTimeout = value;
+        return this;
+    }
+
+    /**
+     * The client that {@link Context#send} uses, for example with TLS settings of your own. A plain
+     * one by default; never the client that talks to the orchestrator.
+     */
+    public Worker httpClient(HttpClient value) {
+        calls = value;
         return this;
     }
 
@@ -160,7 +171,7 @@ public final class Worker implements AutoCloseable {
                     slots.acquire();
                     threads.execute(() -> {
                         try {
-                            execute(new Context(client, leased));
+                            execute(new Context(client, leased, calls));
                         } catch (Throwable e) {
                             LOG.log(Level.ERROR, "unexpected error; the task is retried once its lease ends", e);
                         } finally {
@@ -216,6 +227,13 @@ public final class Worker implements AutoCloseable {
         long every = Math.min(Math.max(ctx.leaseMs() / 3, 100), 3_600_000);
         ScheduledFuture<?> beat = heartbeats.scheduleWithFixedDelay(
                 () -> heartbeat(ctx), every, every, TimeUnit.MILLISECONDS);
+        // Checks that a heartbeat was answered within the lease, separately from the heartbeats,
+        // which can hang on a call that does not come back.
+        ScheduledFuture<?> fence = heartbeats.scheduleWithFixedDelay(
+                () -> fence(ctx), ctx.leaseMs(), Math.max(every / 4, 25), TimeUnit.MILLISECONDS);
+        ScheduledFuture<?> deadline = ctx.limited()
+                ? heartbeats.schedule(() -> timeOut(ctx), Math.max(ctx.nanosToDeadline(), 0), TimeUnit.NANOSECONDS)
+                : null;
         try {
             ObjectNode outcome = outcome(ctx);
             if (outcome != null) {
@@ -223,6 +241,25 @@ public final class Worker implements AutoCloseable {
             }
         } finally {
             beat.cancel(false);
+            fence.cancel(false);
+            if (deadline != null) {
+                deadline.cancel(false);
+            }
+        }
+    }
+
+    private static void timeOut(Context ctx) {
+        LOG.log(Level.WARNING, ctx.id() + " reached its deadline; stopping it");
+        ctx.timeOut();
+        ctx.interruptHandler();
+    }
+
+    private static void fence(Context ctx) {
+        if (!ctx.lost() && System.nanoTime() - ctx.heldUntil() >= 0) {
+            LOG.log(Level.WARNING, "no heartbeat of " + ctx.id()
+                    + " answered for the whole lease; stopping it, as another worker may have it");
+            ctx.lose();
+            ctx.interruptHandler();
         }
     }
 
@@ -232,12 +269,16 @@ public final class Worker implements AutoCloseable {
         }
         try {
             ObjectNode body = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
-            if (ctx.post("heartbeat", body).path("cancel_requested").asBoolean()) {
+            long sent = System.nanoTime();
+            JsonNode ack = ctx.post("heartbeat", body);
+            ctx.held(sent);
+            if (ack.path("cancel_requested").asBoolean()) {
                 ctx.cancel();
             }
         } catch (OrchestratorException e) {
             if (e.leaseLost()) {
                 ctx.lose();
+                ctx.interruptHandler();
             } else {
                 LOG.log(Level.WARNING, "heartbeat of " + ctx.id() + " failed: " + e.getMessage());
             }
@@ -256,7 +297,14 @@ public final class Worker implements AutoCloseable {
             if (handler == null) {
                 throw new IllegalStateException("this worker has no handler for \"" + name + "\"");
             }
-            JsonNode result = Json.write(mapper, handler.handle(ctx), "the result of " + name);
+            Object value;
+            ctx.bind(Thread.currentThread());
+            try {
+                value = handler.handle(ctx);
+            } finally {
+                ctx.unbind();
+            }
+            JsonNode result = Json.write(mapper, value, "the result of " + name);
             return mapper.createObjectNode().put("status", "success").set("result", result);
         } catch (SleepingException e) {
             LOG.log(Level.DEBUG, name + " sleeps (task " + ctx.taskId() + "); the worker is free");
@@ -264,6 +312,13 @@ public final class Worker implements AutoCloseable {
         } catch (LeaseLostException e) {
             return null;
         } catch (Throwable e) {
+            if (ctx.lost()) {
+                return null;
+            }
+            if (ctx.timedOut()) {
+                LOG.log(Level.WARNING, name + " timed out (task " + ctx.taskId() + ", attempt " + ctx.attempt() + "): " + e);
+                return null;
+            }
             boolean fatal = e instanceof FatalException;
             LOG.log(Level.WARNING, name + " failed (task " + ctx.taskId() + ", attempt " + ctx.attempt() + ")", e);
             String error = fatal && e.getMessage() != null ? e.getMessage() : e.toString();

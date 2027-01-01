@@ -13,9 +13,10 @@ from .client import (
     TransportError,
 )
 from .plan import block, parallel, retry_policy, sequence
-from .worker import Context, FailedBlock, Failure, FatalError, LeaseLost, Sleeping, Worker
+from .worker import CALL_MARGIN, Context, FailedBlock, Failure, FatalError, LeaseLost, Sleeping, Worker
 
 __all__ = [
+    "CALL_MARGIN",
     "ApiError",
     "Client",
     "Context",
