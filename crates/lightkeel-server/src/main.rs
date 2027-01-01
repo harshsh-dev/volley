@@ -40,6 +40,17 @@ fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let _telemetry = lightkeel_telemetry::init("lightkeel");
+    let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
+    lightkeel_server::banner::Banner {
+        version: env!("CARGO_PKG_VERSION"),
+        address: &bind,
+        store: if std::env::var_os("DATABASE_URL").is_some() {
+            "PostgreSQL"
+        } else {
+            "memory only"
+        },
+    }
+    .show();
 
     let token = std::env::var("API_TOKEN").ok();
     if token.as_ref().is_some_and(|t| t.trim().is_empty()) {
@@ -50,7 +61,6 @@ async fn main() -> std::io::Result<()> {
         tracing::warn!("API_TOKEN not set: anyone who can reach this port can use the API");
     }
 
-    let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let default_config = QueueConfig {
         max_running: env_or("DEFAULT_MAX_RUNNING", QueueConfig::default().max_running),
         ..QueueConfig::default()

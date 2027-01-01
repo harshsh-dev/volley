@@ -19,6 +19,7 @@ The server reads its settings from environment variables.
 | `LEADER_LEASE_MS` | 5000 | With standbys: how long a hung leader keeps leadership. See [failover](FAILOVER.md) |
 | `NODE_ID` | host name and process id | Name of this orchestrator in logs and in the database |
 | `EXIT_WHEN_REPLACED` | `true` | A leader that was replaced exits with code 3, to be restarted as a standby |
+| `LIGHTKEEL_BANNER` | `on` | The logo drawn in 0s and 1s at start, shown only in a terminal and never with `LOG_FORMAT=json`. `static` skips its scan, `off` hides it; `NO_COLOR` shows it without colour |
 
 Clients take `ORCH_URL`; with standbys, list all addresses separated by commas
 (`http://orch-a:8080,http://orch-b:8080`), and the SDKs follow the leader.

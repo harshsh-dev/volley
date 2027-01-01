@@ -217,11 +217,13 @@ class SdkTest(unittest.TestCase):
 
     def test_a_signal_wakes_a_waiting_handler(self):
         runs, charges = [], []
+        repeated = threading.Event()  # holds the task open until the repeat is sent
 
         def approve(ctx):
             runs.append(ctx.attempt)
             ctx.sub_block("charge", lambda key: charges.append(key) or "ok")
             got = ctx.await_signal("approval", "approve", 30)
+            repeated.wait(5)
             return {"by": got.payload["by"], "id": got.id, "name": got.name, "at": got.sent_at_ms > 0}
 
         self.worker.on(self.queue, approve)
@@ -231,6 +233,7 @@ class SdkTest(unittest.TestCase):
         self.assertEqual(self.client.get(task.id).state, "sleeping")
         self.assertTrue(self.client.signal(task.id, "approve", {"by": "ana"}, id="s-1"))
         self.assertFalse(self.client.signal(task.id, "approve", {"by": "bo"}, id="s-1"), "a repeat is dropped")
+        repeated.set()
         done = self._wait(task.id)
         self.assertEqual(done.state, "succeeded")
         self.assertEqual(done.result, {"by": "ana", "id": "s-1", "name": "approve", "at": True})

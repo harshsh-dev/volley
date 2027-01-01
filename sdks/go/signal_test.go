@@ -13,6 +13,8 @@ func TestASignalWakesAWaitingHandler(t *testing.T) {
 	ctx, client, w := setup(t)
 	var mu sync.Mutex
 	runs, charges := 0, 0
+	// Holds the task open after it took the signal, until the repeat has been sent.
+	repeated := make(chan struct{})
 	w.On(w.queue, func(ctx context.Context, e *Execution) (any, error) {
 		mu.Lock()
 		runs++
@@ -33,6 +35,11 @@ func TestASignalWakesAWaitingHandler(t *testing.T) {
 		if err := got.Payload(&p); err != nil {
 			return nil, err
 		}
+		select {
+		case <-repeated:
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+		}
 		return []any{p.By, got.ID, got.Name, got.SentAtMs > 0}, nil
 	})
 	start(t, w)
@@ -50,6 +57,7 @@ func TestASignalWakesAWaitingHandler(t *testing.T) {
 	check(t, err)
 	again, err := client.Signal(ctx, task.ID, SignalRequest{ID: "s-1", Name: "approve", Payload: map[string]string{"by": "bo"}})
 	check(t, err)
+	close(repeated)
 	if !accepted || again {
 		t.Fatal("a repeat should be dropped", accepted, again)
 	}
