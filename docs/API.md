@@ -12,8 +12,9 @@ HTTP and JSON, version 1.
 | `GET /v1/queues` | Queue stats |
 | `POST /v1/queues/{name}/pause`, `/drain`, `/resume` | Stop handing out tasks, refuse new ones, or both; resume. Needs `actor` (or `X-Actor`), takes `reason`. See [queue controls](QUEUE_CONTROLS.md) |
 | `GET /v1/audit` | Operator actions on queues, newest first (`queue`, `limit`, `before`) |
-| `POST /v1/tasks` | Submit (`queue`, `payload`, optional `concurrency_key`, `idempotency_key`, `idempotency_ttl_ms`, `priority`, `max_attempts`, `start_deadline_ms`, `delay_ms`, `timeout_ms`, `max_duration_ms`, `wait_ms`, `plan`, `on_failure`, `retry`, see [retry policies](RETRY_POLICY.md)) |
+| `POST /v1/tasks` | Submit (`queue`, `payload`, optional `concurrency_key`, `idempotency_key`, `idempotency_ttl_ms`, `priority`, `max_attempts`, `start_deadline_ms`, `delay_ms`, `timeout_ms`, `max_duration_ms`, `wait_ms`, `plan`, `on_failure`, `retry`, see [retry policies](RETRY_POLICY.md), `labels`, see [listing tasks](TASK_LIST.md)) |
 | `POST /v1/tasks:batch` | Submit up to 1,000 tasks (`{"tasks": [...]}`), with a result per task. See [batch, outbox and Kafka](OUTBOX.md) |
+| `GET /v1/tasks` | Tasks newest first, kept 7 days after they finish (`queue`, `state`, `label.NAME`, `idempotency_prefix`, `since_ms`, `until_ms`, `limit`, `after`). See [listing tasks](TASK_LIST.md) |
 | `GET /v1/tasks/{id}` | Task status and result |
 | `POST /v1/tasks/{id}/cancel` | Cancel |
 | `POST /v1/tasks/{id}/signals` | Send a [signal](SIGNALS.md) (`id`, `name`, `payload`); a repeated `id` is dropped, answers after commit |

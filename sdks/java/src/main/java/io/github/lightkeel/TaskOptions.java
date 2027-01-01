@@ -16,6 +16,7 @@ public final class TaskOptions {
     private Long delayMs;
     private Step onFailure;
     private RetryPolicy retry;
+    private final java.util.Map<String, String> labels = new java.util.TreeMap<>();
     String traceparent;
 
     /** Tasks with the same key run one at a time, in arrival order. */
@@ -101,6 +102,21 @@ public final class TaskOptions {
         return this;
     }
 
+    /**
+     * A label to find the task by with {@link Client#tasks}, such as {@code label("customer",
+     * "acme")}; at most 16.
+     */
+    public TaskOptions label(String name, String value) {
+        labels.put(name, value);
+        return this;
+    }
+
+    /** Labels to find the task by, see {@link #label}. */
+    public TaskOptions labels(java.util.Map<String, String> all) {
+        labels.putAll(all);
+        return this;
+    }
+
     /** Continues a W3C trace. */
     public TaskOptions traceparent(String value) {
         traceparent = value;
@@ -142,6 +158,9 @@ public final class TaskOptions {
         }
         if (delayMs != null) {
             body.put("delay_ms", delayMs);
+        }
+        if (!labels.isEmpty()) {
+            body.set("labels", mapper.valueToTree(labels));
         }
     }
 }

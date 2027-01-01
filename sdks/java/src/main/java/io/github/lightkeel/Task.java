@@ -17,7 +17,7 @@ public final class Task {
         return json.path("id").asText();
     }
 
-    /** queued, running, retry_wait, sleeping, succeeded, failed, cancelled or expired. */
+    /** queued, running, retry_wait, sleeping, waiting, succeeded, failed, cancelled or expired. */
     public String state() {
         return json.path("state").asText();
     }
@@ -66,6 +66,11 @@ public final class Task {
     /** The name of the signal it waits for, or null. */
     public String awaitingSignal() {
         return json.path("awaiting_signal").asText(null);
+    }
+
+    /** Its labels, see {@link TaskOptions#label}; empty without. */
+    public java.util.Map<String, String> labels() {
+        return TaskSummary.labelsOf(json);
     }
 
     /** The result. Of a task with a plan: the results of its blocks by name. */

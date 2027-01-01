@@ -6,7 +6,10 @@
 use serde_json::Value;
 
 use crate::error::Error;
-use crate::model::{MAX_DELAY_MS, MAX_TIMEOUT_MS, Outcome, RetryPolicy, SubmitRequest};
+use crate::model::{
+    Labels, MAX_DELAY_MS, MAX_LABEL_NAME_BYTES, MAX_LABEL_VALUE_BYTES, MAX_LABELS, MAX_TIMEOUT_MS,
+    Outcome, RetryPolicy, SubmitRequest,
+};
 use crate::plan::Step;
 
 /// Longest idempotency key. The key is in a unique index together with the queue name,
@@ -145,7 +148,45 @@ pub(crate) fn submit(req: &SubmitRequest) -> Result<(), Error> {
     if let Some(trace) = &req.trace_context {
         text("trace_context", trace)?;
     }
+    labels(&req.labels)
+}
+
+/// At most [`MAX_LABELS`] labels. A name, at most [`MAX_LABEL_NAME_BYTES`], is an ASCII
+/// letter followed by letters, digits, `_`, `-` or `.`, so that it reads the same in a
+/// query string (`label.NAME=value`), a metric label and a log field. A value is any text
+/// of at most [`MAX_LABEL_VALUE_BYTES`].
+pub(crate) fn labels(labels: &Labels) -> Result<(), Error> {
+    if labels.len() > MAX_LABELS {
+        return Err(Error::Invalid(format!(
+            "a task may have at most {MAX_LABELS} labels"
+        )));
+    }
+    for (name, value) in labels {
+        label_name(name)?;
+        text(&format!("label {name}"), value)?;
+        if value.len() > MAX_LABEL_VALUE_BYTES {
+            return Err(Error::Invalid(format!(
+                "label {name} must be at most {MAX_LABEL_VALUE_BYTES} bytes"
+            )));
+        }
+    }
     Ok(())
+}
+
+/// Checks a label name (see [`labels`]).
+pub fn label_name(name: &str) -> Result<(), Error> {
+    let mut chars = name.chars();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        && name.len() <= MAX_LABEL_NAME_BYTES;
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::Invalid(format!(
+            "label name {name:?} must be a letter followed by at most {} letters, digits, _, - or .",
+            MAX_LABEL_NAME_BYTES - 1
+        )))
+    }
 }
 
 /// Checks the values inside a plan. Call after `Graph::compile`, which bounds its depth

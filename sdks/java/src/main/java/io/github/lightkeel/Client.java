@@ -159,6 +159,25 @@ public final class Client {
         return new Task(call("GET", "/v1/tasks/" + encode(id), null, null), mapper);
     }
 
+    /**
+     * Tasks that match {@code filter}, newest first. Pass the page's {@link TaskPage#next} to
+     * {@link TaskFilter#after} for the next page. Finished tasks stay listed for the server's
+     * {@code TASK_LIST_RETENTION_SECS} (7 days by default).
+     */
+    public TaskPage tasks(TaskFilter filter) {
+        StringBuilder query = new StringBuilder();
+        for (Map.Entry<String, String> p : filter.params()) {
+            query.append(query.length() == 0 ? '?' : '&')
+                    .append(encode(p.getKey())).append('=').append(encode(p.getValue()));
+        }
+        JsonNode page = call("GET", "/v1/tasks" + query, null, null);
+        List<TaskSummary> tasks = new ArrayList<>();
+        for (JsonNode t : page.path("tasks")) {
+            tasks.add(new TaskSummary(t));
+        }
+        return new TaskPage(tasks, page.path("next").asText(null));
+    }
+
     public Task cancel(String id) {
         return new Task(call("POST", "/v1/tasks/" + encode(id) + "/cancel", null, null), mapper);
     }

@@ -11,9 +11,9 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use lightkeel_core::{
     Error, LeasedTask, Outcome, QueueAction, QueueConfig, QueueStats, RateLimit, ResourceConfig,
-    Schedule, ScheduleConfig, ScheduleView, SubmitRequest, TaskId, TaskState, TaskView,
+    Schedule, ScheduleConfig, ScheduleView, SubmitRequest, TaskId, TaskPage, TaskState, TaskView,
 };
-use lightkeel_store::{AuditQuery, DeadLetterEntry, DeadLetterQuery};
+use lightkeel_store::{AuditQuery, DeadLetterEntry, DeadLetterQuery, TaskQuery};
 use serde::{Deserialize, Deserializer, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::sync::oneshot;
@@ -48,7 +48,7 @@ pub fn router_with_token(state: Arc<AppState>, token: Option<String>) -> Router 
             "/v1/schedules/{name}",
             put(put_schedule).get(get_schedule).delete(delete_schedule),
         )
-        .route("/v1/tasks", post(submit))
+        .route("/v1/tasks", post(submit).get(list_tasks))
         .route(
             "/v1/tasks:batch",
             post(submit_batch).layer(axum::extract::DefaultBodyLimit::max(BATCH_BODY_LIMIT)),
@@ -815,6 +815,85 @@ async fn submit_request(
     // Lets the trace be found by workflow id.
     tracing::Span::current().record("workflow.id", field::display(task.id));
     Ok((task, created, rx))
+}
+
+/// Most tasks listed per request.
+const MAX_TASK_PAGE: usize = 1_000;
+const DEFAULT_TASK_PAGE: usize = 100;
+
+/// The query of `list_tasks`. A pair list, because label filters are named by their label:
+/// `label.customer=acme`.
+fn task_query(params: Vec<(String, String)>) -> ApiResult<TaskQuery> {
+    let mut q = TaskQuery {
+        limit: DEFAULT_TASK_PAGE,
+        ..TaskQuery::default()
+    };
+    let number = |name: &str, value: &str| {
+        value
+            .parse::<u64>()
+            .map_err(|_| invalid(format!("{name} must be a number, not {value:?}")))
+    };
+    for (name, value) in params {
+        match name.as_str() {
+            "queue" => q.queue = Some(value),
+            "state" => {
+                for s in value.split(',') {
+                    let state = TaskState::parse(s).ok_or_else(|| {
+                        invalid(format!(
+                            "state {s:?} is not one of {}",
+                            TaskState::ALL.map(TaskState::as_str).join(", ")
+                        ))
+                    })?;
+                    if !q.states.contains(&state) {
+                        q.states.push(state);
+                    }
+                }
+            }
+            "idempotency_prefix" => q.idempotency_prefix = Some(value),
+            "since_ms" => q.since_ms = Some(number(&name, &value)?),
+            "until_ms" => q.until_ms = Some(number(&name, &value)?),
+            "after" => q.after = Some(parse_cursor(&value)?),
+            "limit" => {
+                q.limit = usize::try_from(number(&name, &value)?).unwrap_or(usize::MAX);
+                if q.limit == 0 || q.limit > MAX_TASK_PAGE {
+                    return Err(invalid(format!("limit must be 1 to {MAX_TASK_PAGE}")));
+                }
+            }
+            _ => {
+                let Some(label) = name.strip_prefix("label.") else {
+                    return Err(invalid(format!(
+                        "unknown parameter {name:?}: use queue, state, label.NAME, \
+                         idempotency_prefix, since_ms, until_ms, after or limit"
+                    )));
+                };
+                lightkeel_core::label_name(label).map_err(ApiError::Domain)?;
+                if q.labels.insert(label.to_owned(), value).is_some() {
+                    return Err(invalid(format!("label.{label} is given twice")));
+                }
+            }
+        }
+    }
+    Ok(q)
+}
+
+/// Tasks and tasks with a plan, newest first (in the same millisecond, by id), with filters.
+/// Finished ones stay listed for `TASK_LIST_RETENTION_SECS`, after the tasks themselves are
+/// removed.
+async fn list_tasks(
+    State(st): State<Arc<AppState>>,
+    Query(params): Query<Vec<(String, String)>>,
+) -> ApiResult<Json<TaskPage>> {
+    let query = task_query(params)?;
+    let limit = query.limit;
+    let tasks = st.tasks(query).await?;
+    let next = (tasks.len() == limit)
+        .then(|| {
+            tasks
+                .last()
+                .map(|t| format!("{}.{}", t.created_at_ms, t.id))
+        })
+        .flatten();
+    Ok(Json(TaskPage { tasks, next }))
 }
 
 /// Most dead letters listed, or replayed in bulk, per request.

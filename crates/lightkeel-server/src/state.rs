@@ -10,16 +10,18 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use lightkeel_core::{
-    Change, Event, KeyRecord, LeasedTask, RunRef, Scheduler, Stored, TaskId, TaskView,
+    Change, Event, KeyRecord, LeasedTask, RunRef, Scheduler, Stored, TaskId, TaskSummary, TaskView,
 };
 use lightkeel_store::{
-    AuditQuery, AuditRecord, DeadLetterEntry, DeadLetterQuery, Store, StoreError, coalesce,
+    AuditQuery, AuditRecord, DeadLetterEntry, DeadLetterQuery, Store, StoreError, TaskQuery,
+    coalesce,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::dead::MemoryDeadLetters;
 use crate::history;
 use crate::metrics::Metrics;
+use crate::task_list::MemoryTaskList;
 
 /// How long a durable operation waits for its write before answering 503.
 const DURABLE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -38,16 +40,31 @@ const PURGE_BATCH: u32 = 10_000;
 pub const DEAD_LETTER_RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
 
 fn dead_letter_retention() -> Duration {
-    retention_of(std::env::var("DEAD_LETTER_RETENTION_SECS").ok().as_deref())
+    retention_of(
+        std::env::var("DEAD_LETTER_RETENTION_SECS").ok().as_deref(),
+        DEAD_LETTER_RETENTION,
+    )
 }
 
-/// Seconds from the environment, or the default if unset or not a number.
-fn retention_of(secs: Option<&str>) -> Duration {
+/// How long finished tasks stay listed unless `TASK_LIST_RETENTION_SECS` says otherwise.
+pub const TASK_LIST_RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
+
+fn task_list_retention() -> Duration {
+    retention_of(
+        std::env::var("TASK_LIST_RETENTION_SECS").ok().as_deref(),
+        TASK_LIST_RETENTION,
+    )
+}
+
+/// Seconds from the environment, or `default` if unset or not a number.
+fn retention_of(secs: Option<&str>, default: Duration) -> Duration {
     secs.and_then(|v| v.parse().ok())
-        .map_or(DEAD_LETTER_RETENTION, Duration::from_secs)
+        .map_or(default, Duration::from_secs)
 }
 /// Most dead letters kept without a store.
 const MAX_DEAD_IN_MEMORY: usize = 100_000;
+/// Most tasks listed without a store.
+const MAX_LISTED_IN_MEMORY: usize = 100_000;
 /// Most audit entries kept without a store.
 const MAX_AUDIT_IN_MEMORY: usize = 10_000;
 
@@ -83,6 +100,7 @@ trait StoreCalls: Send + Sync {
     fn record_replay(&self, original: TaskId, replay: TaskId) -> StoreFuture<'_, ()>;
     fn replay_of(&self, id: TaskId) -> StoreFuture<'_, Option<TaskId>>;
     fn audit_log(&self, q: AuditQuery) -> StoreFuture<'_, Vec<AuditRecord>>;
+    fn tasks(&self, q: TaskQuery) -> StoreFuture<'_, Vec<TaskSummary>>;
 }
 
 impl<S: Store> StoreCalls for S {
@@ -112,6 +130,10 @@ impl<S: Store> StoreCalls for S {
 
     fn audit_log(&self, q: AuditQuery) -> StoreFuture<'_, Vec<AuditRecord>> {
         Box::pin(Store::audit_log(self, q))
+    }
+
+    fn tasks(&self, q: TaskQuery) -> StoreFuture<'_, Vec<TaskSummary>> {
+        Box::pin(Store::tasks(self, q))
     }
 }
 
@@ -211,6 +233,10 @@ pub struct AppState {
     dead: Mutex<MemoryDeadLetters>,
     /// How long dead letters are kept.
     dead_retention: Duration,
+    /// The task list in in-memory mode (the store keeps it otherwise).
+    listed: Mutex<MemoryTaskList>,
+    /// How long finished tasks stay listed.
+    list_retention: Duration,
     /// Audit entries in in-memory mode, oldest first.
     audit: Mutex<std::collections::VecDeque<AuditRecord>>,
     /// Woken whenever capacity or ready work may have changed, so long-polling workers re-check.
@@ -236,6 +262,8 @@ impl AppState {
             store: None,
             dead: Mutex::new(MemoryDeadLetters::new(MAX_DEAD_IN_MEMORY)),
             dead_retention: dead_letter_retention(),
+            listed: Mutex::new(MemoryTaskList::new(MAX_LISTED_IN_MEMORY)),
+            list_retention: task_list_retention(),
             audit: Mutex::default(),
             work_changed: Arc::new(Notify::new()),
             metrics: Arc::new(Metrics::new()?),
@@ -269,6 +297,11 @@ impl AppState {
             "dead letter purge",
             &failed,
             purge_dead_letters(store.clone(), dead_letter_retention()),
+        );
+        supervise(
+            "task list purge",
+            &failed,
+            purge_task_list(store.clone(), task_list_retention()),
         );
         let (tx, rx) = mpsc::unbounded_channel();
         let metrics = Arc::new(Metrics::new()?);
@@ -305,6 +338,8 @@ impl AppState {
             store: Some(calls),
             dead: Mutex::new(MemoryDeadLetters::new(0)),
             dead_retention: dead_letter_retention(),
+            listed: Mutex::new(MemoryTaskList::new(0)),
+            list_retention: task_list_retention(),
             audit: Mutex::default(),
             work_changed,
             metrics,
@@ -431,6 +466,22 @@ impl AppState {
         })
     }
 
+    /// Tasks, newest first.
+    pub async fn tasks(&self, query: TaskQuery) -> Result<Vec<TaskSummary>, NotDurable> {
+        let Some(store) = &self.store else {
+            return Ok(self.memory_listed().list(&query));
+        };
+        self.flush().await?;
+        store.tasks(query).await.map_err(|err| {
+            tracing::error!(%err, "cannot list tasks");
+            NotDurable
+        })
+    }
+
+    fn memory_listed(&self) -> MutexGuard<'_, MemoryTaskList> {
+        self.listed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The dead letter of task `id`, if it failed for good.
     pub async fn dead_letter(&self, id: TaskId) -> Result<Option<DeadLetterEntry>, NotDurable> {
         let Some(store) = &self.store else {
@@ -495,6 +546,8 @@ impl AppState {
         if self.store.is_none() {
             let before = unix_ms().saturating_sub(duration_ms(self.dead_retention));
             self.memory_dead().purge(before);
+            let before = unix_ms().saturating_sub(duration_ms(self.list_retention));
+            self.memory_listed().purge(before);
         }
     }
 
@@ -569,7 +622,9 @@ impl AppState {
         if self.persist.is_none() {
             let mut dead = self.dead.lock().unwrap_or_else(PoisonError::into_inner);
             let mut audit = self.audit.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut listed = self.memory_listed();
             for c in changes.drain(..) {
+                listed.apply(&c);
                 match c {
                     Change::DeadLetter(d) => dead.add(*d),
                     Change::Audit(entry) => {
@@ -883,6 +938,26 @@ async fn purge_dead_letters<S: Store>(store: S, retention: Duration) {
     }
 }
 
+/// Deletes tasks from the list that finished longer than `retention` ago, a batch at a time.
+async fn purge_task_list<S: Store>(store: S, retention: Duration) {
+    let mut interval = tokio::time::interval(PURGE_EVERY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        let before = unix_ms().saturating_sub(duration_ms(retention));
+        loop {
+            match store.purge_task_list(before, PURGE_BATCH).await {
+                Ok(n) if n >= u64::from(PURGE_BATCH) => tokio::task::yield_now().await,
+                Ok(_) => break,
+                Err(err) => {
+                    tracing::warn!(%err, "cannot delete old tasks from the list");
+                    break;
+                }
+            }
+        }
+    }
+}
+
 fn duration_ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
@@ -982,8 +1057,9 @@ mod tests {
 
     #[test]
     fn dead_letter_retention_comes_from_the_environment() {
-        assert_eq!(retention_of(Some("60")), Duration::from_secs(60));
-        assert_eq!(retention_of(Some("a week")), DEAD_LETTER_RETENTION);
-        assert_eq!(retention_of(None), DEAD_LETTER_RETENTION);
+        let default = DEAD_LETTER_RETENTION;
+        assert_eq!(retention_of(Some("60"), default), Duration::from_secs(60));
+        assert_eq!(retention_of(Some("a week"), default), default);
+        assert_eq!(retention_of(None, default), default);
     }
 }

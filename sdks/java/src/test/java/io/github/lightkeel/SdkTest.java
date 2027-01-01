@@ -239,6 +239,45 @@ class SdkTest {
     }
 
     @Test
+    void labelsFindTasks() throws Exception {
+        String batch = UUID.randomUUID().toString();
+        Task a = client.submit(queue, 1, null, new TaskOptions().idempotencyKey(batch + "-a")
+                .label("batch", batch).label("customer", "acme"));
+        Thread.sleep(5);
+        Task b = client.submit(queue, 2, null,
+                new TaskOptions().labels(Map.of("batch", batch, "customer", "other")));
+        assertEquals(Map.of("batch", batch, "customer", "acme"), client.get(a.id()).labels());
+
+        TaskPage all = client.tasks(new TaskFilter().label("batch", batch));
+        assertEquals(List.of(b.id(), a.id()), all.tasks().stream().map(TaskSummary::id).toList());
+        assertNull(all.next());
+        List<TaskSummary> acme = client.tasks(new TaskFilter().queue(queue).states("queued")
+                .label("batch", batch).label("customer", "acme")).tasks();
+        assertEquals(1, acme.size());
+        TaskSummary s = acme.get(0);
+        assertEquals(a.id(), s.id());
+        assertEquals("acme", s.labels().get("customer"));
+        assertEquals(batch + "-a", s.idempotencyKey());
+        assertFalse(s.graph());
+        assertNull(s.finishedAtMs());
+        assertEquals(List.of(a.id()), client.tasks(new TaskFilter().idempotencyPrefix(batch)).tasks()
+                .stream().map(TaskSummary::id).toList());
+        assertTrue(client.tasks(new TaskFilter().label("batch", batch).states("failed", "expired"))
+                .tasks().isEmpty());
+        TaskPage one = client.tasks(new TaskFilter().label("batch", batch).limit(1));
+        TaskPage rest = client.tasks(new TaskFilter().label("batch", batch).limit(1).after(one.next()));
+        assertEquals(b.id(), one.tasks().get(0).id());
+        assertEquals(a.id(), rest.tasks().get(0).id());
+        assertEquals(List.of(b.id()), client.tasks(new TaskFilter().label("batch", batch)
+                .sinceMs(s.createdAtMs() + 1)).tasks().stream().map(TaskSummary::id).toList());
+        assertEquals(List.of(a.id()), client.tasks(new TaskFilter().label("batch", batch)
+                .untilMs(s.createdAtMs() + 1)).tasks().stream().map(TaskSummary::id).toList());
+        ApiException bad = assertThrows(ApiException.class,
+                () -> client.tasks(new TaskFilter().states("asleep")));
+        assertEquals(400, bad.status());
+    }
+
+    @Test
     void heartbeatsKeepALongTask() {
         worker.on(queue, ctx -> {
             Thread.sleep(2500); // the lease is 1 s

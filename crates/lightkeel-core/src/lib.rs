@@ -21,6 +21,7 @@ pub use signal::{
     AwaitSignalAck, AwaitSignalRequest, Inbox, MAX_SIGNAL_ID_LEN, MAX_SIGNALS, Signal, SignalAck,
     SignalRequest, SignalWait, TaskSignals,
 };
+pub use validate::label_name;
 
 #[cfg(test)]
 mod dead_letter_tests;
@@ -28,6 +29,8 @@ mod dead_letter_tests;
 mod fanout_tests;
 #[cfg(test)]
 mod graph_tests;
+#[cfg(test)]
+mod label_tests;
 #[cfg(test)]
 mod paging_tests;
 #[cfg(test)]

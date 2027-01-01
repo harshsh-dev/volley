@@ -10,8 +10,8 @@ mod postgres;
 use std::future::Future;
 
 use lightkeel_core::{
-    AuditEntry, Change, DeadLetter, GraphRecord, KeyRecord, PageRequest, PagedCount, QueueConfig,
-    ResourceConfig, Schedule, Stored, TaskId, TaskRecord,
+    AuditEntry, Change, DeadLetter, GraphRecord, KeyRecord, Labels, PageRequest, PagedCount,
+    QueueConfig, ResourceConfig, Schedule, Stored, TaskId, TaskRecord, TaskState, TaskSummary,
 };
 
 pub use election::{Leader, Standby};
@@ -48,6 +48,45 @@ impl DeadLetterQuery {
                     .is_some_and(|de| de.to_lowercase().contains(&e.to_lowercase()))
             })
             && self.replayed.is_none_or(|r| r == !entry.replays.is_empty())
+    }
+}
+
+/// Which tasks to list, newest first. Block executions are parts of their task and never
+/// listed on their own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskQuery {
+    pub queue: Option<String>,
+    /// In one of these states; any state when empty.
+    pub states: Vec<TaskState>,
+    /// With each of these labels.
+    pub labels: Labels,
+    /// With an idempotency key that starts with this.
+    pub idempotency_prefix: Option<String>,
+    /// Created at or after (unix ms).
+    pub since_ms: Option<u64>,
+    /// Created before (unix ms).
+    pub until_ms: Option<u64>,
+    /// Continue after this one: (created at, id) of the last one of the previous page.
+    pub after: Option<(u64, TaskId)>,
+    pub limit: usize,
+}
+
+impl TaskQuery {
+    /// True if `task` is one this query lists (`after` and `limit` aside).
+    pub fn matches(&self, task: &TaskSummary) -> bool {
+        self.queue.as_ref().is_none_or(|q| *q == task.queue)
+            && (self.states.is_empty() || self.states.contains(&task.state))
+            && self
+                .labels
+                .iter()
+                .all(|(k, v)| task.labels.get(k) == Some(v))
+            && self.idempotency_prefix.as_ref().is_none_or(|p| {
+                task.idempotency_key
+                    .as_ref()
+                    .is_some_and(|k| k.starts_with(p.as_str()))
+            })
+            && self.since_ms.is_none_or(|s| task.created_at_ms >= s)
+            && self.until_ms.is_none_or(|u| task.created_at_ms < u)
     }
 }
 
@@ -230,6 +269,25 @@ pub trait Store: Send + Sync + 'static {
         async { Ok(0) }
     }
 
+    /// Tasks, newest first.
+    fn tasks(
+        &self,
+        query: TaskQuery,
+    ) -> impl Future<Output = Result<Vec<TaskSummary>, StoreError>> + Send {
+        let _ = query;
+        async { Ok(Vec::new()) }
+    }
+
+    /// Deletes up to `limit` listed tasks that finished before `before_ms`; returns how many.
+    fn purge_task_list(
+        &self,
+        before_ms: u64,
+        limit: u32,
+    ) -> impl Future<Output = Result<u64, StoreError>> + Send {
+        let _ = (before_ms, limit);
+        async { Ok(0) }
+    }
+
     /// Deletes up to `limit` archived keys that expired by `now_ms`; returns how many.
     fn purge_keys(
         &self,
@@ -300,7 +358,8 @@ pub fn coalesce(changes: Vec<Change>) -> Vec<Change> {
             c @ (Change::PageOutTask(_)
             | Change::PageOutGraph(_)
             | Change::DeadLetter(_)
-            | Change::Audit(_)) => {
+            | Change::Audit(_)
+            | Change::ListTask(_)) => {
                 paged.push(c);
             }
         }

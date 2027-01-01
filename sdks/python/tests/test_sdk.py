@@ -273,6 +273,31 @@ class SdkTest(unittest.TestCase):
         self.assertIn("not by a wait for a signal", done.error)
         self.assertEqual(done.attempt, 1, "fatal: not retried")
 
+    def test_labels_find_tasks(self):
+        batch = uuid.uuid4().hex
+        a = self.client.submit(self.queue, 1, labels={"batch": batch, "customer": "acme"}, idempotency_key=f"{batch}-a")
+        time.sleep(0.005)
+        b = self.client.submit(self.queue, 2, labels={"batch": batch, "customer": "other"})
+        self.assertEqual(self.client.get(a.id).labels, {"batch": batch, "customer": "acme"})
+
+        page = self.client.tasks(labels={"batch": batch})
+        self.assertEqual([t.id for t in page.tasks], [b.id, a.id])
+        self.assertIsNone(page.next)
+        first = self.client.tasks(queue=self.queue, labels={"batch": batch, "customer": "acme"}, states=["queued"]).tasks
+        self.assertEqual([t.id for t in first], [a.id])
+        self.assertEqual((first[0].labels["customer"], first[0].idempotency_key, first[0].graph), ("acme", f"{batch}-a", False))
+        self.assertEqual([t.id for t in self.client.tasks(idempotency_prefix=batch).tasks], [a.id])
+        self.assertEqual(self.client.tasks(labels={"batch": batch}, states=["failed"]).tasks, [])
+        one = self.client.tasks(labels={"batch": batch}, limit=1)
+        self.assertEqual([t.id for t in one.tasks], [b.id])
+        rest = self.client.tasks(labels={"batch": batch}, limit=1, after=one.next)
+        self.assertEqual([t.id for t in rest.tasks], [a.id])
+        since = self.client.tasks(labels={"batch": batch}, since_ms=first[0].created_at_ms + 1).tasks
+        self.assertEqual([t.id for t in since], [b.id])
+        with self.assertRaises(ApiError) as bad:
+            self.client.tasks(states=["asleep"])
+        self.assertEqual(bad.exception.status, 400)
+
     def _wait_for(self, check, seconds=5):
         until = time.monotonic() + seconds
         while not check():

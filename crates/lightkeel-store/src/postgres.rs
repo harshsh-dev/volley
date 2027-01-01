@@ -1,14 +1,17 @@
 use std::time::Duration;
 
+use std::collections::HashMap;
+
 use lightkeel_core::{
-    AuditEntry, Change, DeadLetter, GraphRecord, KeyRecord, PageRequest, PagedCount, QueueConfig,
-    ResourceConfig, Schedule, Stored, TaskId, TaskRecord, TaskState,
+    AuditEntry, Change, DeadLetter, GraphRecord, KeyRecord, Labels, PageRequest, PagedCount,
+    QueueConfig, ResourceConfig, Schedule, Stored, TaskId, TaskRecord, TaskState, TaskSummary,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
 use sqlx::{Row, types::Json};
 
 use crate::{
     AuditQuery, AuditRecord, DeadLetterEntry, DeadLetterQuery, Snapshot, Store, StoreError,
+    TaskQuery,
 };
 
 /// PostgreSQL store. Batches are written in one transaction with array-based upserts,
@@ -102,18 +105,7 @@ fn u64_of(v: i64) -> u64 {
 }
 
 fn parse_state(s: &str) -> Option<TaskState> {
-    Some(match s {
-        "queued" => TaskState::Queued,
-        "running" => TaskState::Running,
-        "retry_wait" => TaskState::RetryWait,
-        "sleeping" => TaskState::Sleeping,
-        "waiting" => TaskState::Waiting,
-        "succeeded" => TaskState::Succeeded,
-        "failed" => TaskState::Failed,
-        "cancelled" => TaskState::Cancelled,
-        "expired" => TaskState::Expired,
-        _ => return None,
-    })
+    TaskState::parse(s)
 }
 
 fn record_from_row(row: &PgRow) -> Result<TaskRecord, StoreError> {
@@ -178,6 +170,10 @@ fn record_from_row(row: &PgRow) -> Result<TaskRecord, StoreError> {
         signals: row
             .try_get::<Option<Json<lightkeel_core::TaskSignals>>, _>("signals")?
             .map(|j| j.0),
+        labels: row
+            .try_get::<Option<Json<Labels>>, _>("labels")?
+            .map(|j| j.0)
+            .unwrap_or_default(),
     })
 }
 
@@ -214,6 +210,7 @@ struct Columns {
     spawned_by: Vec<Option<String>>,
     children: Vec<Option<String>>,
     signals: Vec<Option<String>>,
+    labels: Vec<Option<String>>,
     /// For new rows only: held in memory.
     resident: Vec<bool>,
 }
@@ -277,7 +274,160 @@ impl Columns {
                 .filter(|s| !s.is_empty())
                 .and_then(|s| serde_json::to_string(s).ok()),
         );
+        self.labels.push(labels_json(&r.labels));
     }
+}
+
+/// `None` for no labels, stored as SQL null.
+fn labels_json(labels: &Labels) -> Option<String> {
+    (!labels.is_empty())
+        .then(|| serde_json::to_string(labels).ok())
+        .flatten()
+}
+
+/// Rows of `lightkeel_task_list` to write (see [`Change::ListTask`]), the last one of each
+/// task.
+#[derive(Default)]
+struct ListColumns {
+    /// Row of each task, to keep one per task: a statement may not update a row twice.
+    rows: HashMap<TaskId, usize>,
+    id: Vec<uuid::Uuid>,
+    queue: Vec<String>,
+    state: Vec<String>,
+    graph: Vec<bool>,
+    labels: Vec<Option<String>>,
+    idempotency_key: Vec<Option<String>>,
+    attempt: Vec<i32>,
+    max_attempts: Vec<i32>,
+    priority: Vec<i16>,
+    created_at_ms: Vec<i64>,
+    finished_at_ms: Vec<Option<i64>>,
+    error: Vec<Option<String>>,
+}
+
+impl ListColumns {
+    fn push(&mut self, t: &TaskSummary) {
+        let attempt = i32::try_from(t.attempt).unwrap_or(i32::MAX);
+        let finished_at_ms = t.finished_at_ms.map(i64_of);
+        let state = t.state.as_str().to_owned();
+        if let Some(&row) = self.rows.get(&t.id) {
+            // Only what changes in a task's life; the rest is fixed at submit.
+            let slots = (
+                self.state.get_mut(row),
+                self.attempt.get_mut(row),
+                self.finished_at_ms.get_mut(row),
+                self.error.get_mut(row),
+            );
+            if let (Some(s), Some(a), Some(f), Some(e)) = slots {
+                (*s, *a, *f, *e) = (state, attempt, finished_at_ms, t.error.clone());
+            }
+            return;
+        }
+        self.rows.insert(t.id, self.id.len());
+        self.id.push(t.id);
+        self.queue.push(t.queue.clone());
+        self.state.push(state);
+        self.graph.push(t.graph);
+        self.labels.push(labels_json(&t.labels));
+        self.idempotency_key.push(t.idempotency_key.clone());
+        self.attempt.push(attempt);
+        self.max_attempts
+            .push(i32::try_from(t.max_attempts).unwrap_or(i32::MAX));
+        self.priority.push(i16::from(t.priority));
+        self.created_at_ms.push(i64_of(t.created_at_ms));
+        self.finished_at_ms.push(finished_at_ms);
+        self.error.push(t.error.clone());
+    }
+}
+
+/// Writes the rows of listed tasks: new ones, and the final state of removed ones.
+const UPSERT_TASK_LIST: &str = r"
+INSERT INTO lightkeel_task_list AS l (id, queue, state, graph, labels, idempotency_key, attempt,
+    max_attempts, priority, created_at_ms, finished_at_ms, error)
+SELECT id, queue, state, graph, labels::jsonb, idempotency_key, attempt, max_attempts, priority,
+    created_at_ms, finished_at_ms, error
+FROM UNNEST($1::uuid[], $2::text[], $3::text[], $4::bool[], $5::text[], $6::text[], $7::int[],
+    $8::int[], $9::smallint[], $10::bigint[], $11::bigint[], $12::text[])
+    AS u(id, queue, state, graph, labels, idempotency_key, attempt, max_attempts, priority,
+        created_at_ms, finished_at_ms, error)
+ON CONFLICT (created_at_ms, id) DO UPDATE SET
+    state = EXCLUDED.state,
+    attempt = EXCLUDED.attempt,
+    finished_at_ms = EXCLUDED.finished_at_ms,
+    error = EXCLUDED.error
+WHERE (l.state, l.attempt, l.finished_at_ms, l.error)
+    IS DISTINCT FROM (EXCLUDED.state, EXCLUDED.attempt, EXCLUDED.finished_at_ms, EXCLUDED.error)
+";
+
+/// Tasks a [`TaskQuery`] lists, newest first. Each filter is off when its value is null;
+/// the plan is made for the values at hand (see `PgStore::tasks`), so an unused filter
+/// costs nothing and a used one can take its index.
+///
+/// A row without `finished_at_ms` is of a task still stored: its state, attempt, error and
+/// end come from the task's own row. Once the task is removed, the row has its final state.
+const SELECT_TASK_LIST: &str = r"
+SELECT l.id, l.queue, l.graph, l.labels, l.idempotency_key, l.max_attempts, l.priority,
+    l.created_at_ms,
+    coalesce(live.state, l.state) AS state,
+    coalesce(live.attempt, l.attempt) AS attempt,
+    coalesce(live.finished_at_ms, l.finished_at_ms) AS finished_at_ms,
+    coalesce(live.error, l.error) AS error
+FROM lightkeel_task_list l
+LEFT JOIN LATERAL (
+    SELECT t.state, t.attempt, t.finished_at_ms, t.error FROM lightkeel_tasks t
+    WHERE l.finished_at_ms IS NULL AND NOT l.graph AND t.id = l.id
+    UNION ALL
+    SELECT g.state, 0, g.finished_at_ms, g.record->>'error' FROM lightkeel_task_graphs g
+    WHERE l.finished_at_ms IS NULL AND l.graph AND g.id = l.id
+) live ON true
+WHERE ($1::text IS NULL OR l.queue = $1)
+  AND ($2::text[] IS NULL OR coalesce(live.state, l.state) = ANY($2))
+  AND ($3::jsonb IS NULL OR l.labels @> $3)
+  AND ($4::text IS NULL OR l.idempotency_key LIKE $4)
+  AND ($5::bigint IS NULL OR l.created_at_ms >= $5)
+  AND ($6::bigint IS NULL OR l.created_at_ms < $6)
+  AND ($7::bigint IS NULL OR (l.created_at_ms, l.id) < ($7, $8::uuid))
+ORDER BY l.created_at_ms DESC, l.id DESC
+LIMIT $9
+";
+
+/// A LIKE pattern for text that starts with `prefix`.
+fn like_prefix(prefix: &str) -> String {
+    let mut pattern = String::with_capacity(prefix.len() + 1);
+    for c in prefix.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern.push('%');
+    pattern
+}
+
+fn summary_of(row: &PgRow) -> Result<TaskSummary, StoreError> {
+    let id: uuid::Uuid = row.try_get("id")?;
+    let state: String = row.try_get("state")?;
+    let corrupt = |reason: String| StoreError::Corrupt {
+        id: id.to_string(),
+        reason,
+    };
+    Ok(TaskSummary {
+        id,
+        queue: row.try_get("queue")?,
+        state: parse_state(&state).ok_or_else(|| corrupt(format!("unknown state {state}")))?,
+        graph: row.try_get("graph")?,
+        labels: row
+            .try_get::<Option<Json<Labels>>, _>("labels")?
+            .map(|j| j.0)
+            .unwrap_or_default(),
+        idempotency_key: row.try_get("idempotency_key")?,
+        attempt: u32::try_from(row.try_get::<i32, _>("attempt")?).unwrap_or(0),
+        max_attempts: u32::try_from(row.try_get::<i32, _>("max_attempts")?).unwrap_or(0),
+        priority: priority_of(row.try_get("priority")?),
+        created_at_ms: u64_of(row.try_get("created_at_ms")?),
+        finished_at_ms: row.try_get::<Option<i64>, _>("finished_at_ms")?.map(u64_of),
+        error: row.try_get("error")?,
+    })
 }
 
 const UPSERT_TASKS: &str = r"
@@ -286,23 +436,23 @@ INSERT INTO lightkeel_tasks (
     seq, created_at_ms, start_deadline_ms, retry_at_ms, lease_token, lease_expires_ms,
     cancel_requested, result, error, trace_context, finished_at_ms, parent_id, block, checkpoints,
     idempotency_ttl_ms, timeouts, wake_at_ms, resident, retry, spawned_by, children, signals,
-    updated_at)
+    labels, updated_at)
 SELECT id, queue, state, payload::jsonb, concurrency_key, idempotency_key, priority, attempt,
     max_attempts, seq, created_at_ms, start_deadline_ms, retry_at_ms, lease_token, lease_expires_ms,
     cancel_requested, result::jsonb, error, trace_context, finished_at_ms, parent_id, block,
     checkpoints::jsonb, idempotency_ttl_ms, timeouts::jsonb, wake_at_ms, resident, retry::jsonb,
-    spawned_by::jsonb, children::jsonb, signals::jsonb, now()
+    spawned_by::jsonb, children::jsonb, signals::jsonb, labels::jsonb, now()
 FROM UNNEST(
     $1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::smallint[],
     $8::int[], $9::int[], $10::bigint[], $11::bigint[], $12::bigint[], $13::bigint[],
     $14::bigint[], $15::bigint[], $16::bool[], $17::text[], $18::text[], $19::text[], $20::bigint[],
     $21::uuid[], $22::text[], $23::text[], $24::bigint[], $25::text[],
-    $26::bigint[], $27::bool[], $28::text[], $29::text[], $30::text[], $31::text[]
+    $26::bigint[], $27::bool[], $28::text[], $29::text[], $30::text[], $31::text[], $32::text[]
 ) AS u(id, queue, state, payload, concurrency_key, idempotency_key, priority, attempt,
     max_attempts, seq, created_at_ms, start_deadline_ms, retry_at_ms, lease_token,
     lease_expires_ms, cancel_requested, result, error, trace_context, finished_at_ms,
     parent_id, block, checkpoints, idempotency_ttl_ms, timeouts, wake_at_ms, resident, retry,
-    spawned_by, children, signals)
+    spawned_by, children, signals, labels)
 ON CONFLICT (id) DO UPDATE SET
     state = EXCLUDED.state,
     attempt = EXCLUDED.attempt,
@@ -627,6 +777,7 @@ impl Store for PgStore {
         let mut cols = Columns::default();
         let mut graphs = GraphColumns::default();
         let mut keys = KeyColumns::default();
+        let mut list = ListColumns::default();
         let mut dead = Vec::new();
         let mut audit = Vec::new();
         let mut tx = self.pool.begin().await?;
@@ -691,6 +842,7 @@ impl Store for PgStore {
                 Change::ArchiveKey(r) => keys.push(r),
                 Change::PageOutTask(r) => cols.push_with(r, false),
                 Change::PageOutGraph(r) => graphs.push_with(r, false)?,
+                Change::ListTask(t) => list.push(t),
                 Change::DeadLetter(d) => dead.push(d),
                 Change::Audit(a) => audit.push(a),
             }
@@ -756,6 +908,24 @@ impl Store for PgStore {
                 .bind(&cols.spawned_by)
                 .bind(&cols.children)
                 .bind(&cols.signals)
+                .bind(&cols.labels)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if !list.id.is_empty() {
+            sqlx::query(UPSERT_TASK_LIST)
+                .bind(&list.id)
+                .bind(&list.queue)
+                .bind(&list.state)
+                .bind(&list.graph)
+                .bind(&list.labels)
+                .bind(&list.idempotency_key)
+                .bind(&list.attempt)
+                .bind(&list.max_attempts)
+                .bind(&list.priority)
+                .bind(&list.created_at_ms)
+                .bind(&list.finished_at_ms)
+                .bind(&list.error)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -1205,6 +1375,53 @@ impl Store for PgStore {
         .iter()
         .map(key_from_row)
         .collect()
+    }
+
+    async fn tasks(&self, q: TaskQuery) -> Result<Vec<TaskSummary>, StoreError> {
+        let (after_ms, after_id) = q
+            .after
+            .map_or((None, None), |(ms, id)| (Some(i64_of(ms)), Some(id)));
+        let states = (!q.states.is_empty()).then(|| {
+            q.states
+                .iter()
+                .map(|s| s.as_str().to_owned())
+                .collect::<Vec<_>>()
+        });
+        let labels = (!q.labels.is_empty()).then_some(Json(&q.labels));
+        let mut tx = self.pool.begin().await?;
+        // A prepared statement may get a plan made for any values, which cannot use the index
+        // of a filter that might be off. This one is planned for the values given.
+        sqlx::query("SET LOCAL plan_cache_mode = force_custom_plan")
+            .execute(&mut *tx)
+            .await?;
+        let rows = sqlx::query(SELECT_TASK_LIST)
+            .bind(&q.queue)
+            .bind(states)
+            .bind(labels)
+            .bind(q.idempotency_prefix.as_deref().map(like_prefix))
+            .bind(q.since_ms.map(i64_of))
+            .bind(q.until_ms.map(i64_of))
+            .bind(after_ms)
+            .bind(after_id)
+            .bind(i64::try_from(q.limit).unwrap_or(i64::MAX))
+            .fetch_all(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        rows.iter().map(summary_of).collect()
+    }
+
+    async fn purge_task_list(&self, before_ms: u64, limit: u32) -> Result<u64, StoreError> {
+        let done = sqlx::query(
+            // Found by creation time, which is indexed; a task finishes after it is created.
+            "DELETE FROM lightkeel_task_list WHERE id IN (
+                SELECT id FROM lightkeel_task_list
+                WHERE created_at_ms < $1 AND finished_at_ms < $1 LIMIT $2)",
+        )
+        .bind(i64_of(before_ms))
+        .bind(i64::from(limit))
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected())
     }
 
     async fn purge_keys(&self, now_ms: u64, limit: u32) -> Result<u64, StoreError> {

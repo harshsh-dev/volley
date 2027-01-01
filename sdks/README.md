@@ -28,6 +28,11 @@ What they do for you:
   `client.Signal(ctx, taskID, lightkeel.SignalRequest{...})`. The signal id is yours, so sending it again is safe.
 - Many tasks at once: `submitBatch` / `submit_batch` / `SubmitBatch` send 1,000 per request and return a result per
   task. See [batch submit](../docs/OUTBOX.md#batch-submit).
+- [Labels](../docs/TASK_LIST.md) find tasks again: submit with `new TaskOptions().label("customer", "acme")` /
+  `labels={"customer": "acme"}` / `Labels: map[string]string{"customer": "acme"}`, then list them with
+  `client.tasks(new TaskFilter().label("customer", "acme").states("failed"))` /
+  `client.tasks(labels={"customer": "acme"}, states=["failed"])` /
+  `client.Tasks(ctx, lightkeel.TaskFilter{Labels: ..., States: []lightkeel.State{lightkeel.Failed}})`, newest first, a page at a time.
 
 **A step can run twice** if its worker dies before the result is saved. The `key` a sub-block gets is
 the same on every attempt: pass it to the system you call, such as a payment provider, so that it can
