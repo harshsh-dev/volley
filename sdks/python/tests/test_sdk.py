@@ -478,52 +478,13 @@ class FailoverTest(unittest.TestCase):
         self.assertEqual(client._current, 0)
 
 
-class _CutOff:
-    """Passes requests on to the orchestrator, but answers every heartbeat with 503: a worker
-    cut off from the orchestrator."""
+class _CutOff(Client):
+    """A client whose heartbeats never get through: a worker cut off from the orchestrator."""
 
-    def __init__(self, target):
-        import http.client
-        import http.server
-        from urllib.parse import urlsplit
-
-        upstream = urlsplit(target)
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-
-            def _forward(self):
-                body = self.rfile.read(int(self.headers.get("content-length") or 0))
-                if self.path.endswith("/heartbeat"):
-                    status, headers, answer = 503, {"content-type": "text/plain"}, b"cut off"
-                else:
-                    conn = http.client.HTTPConnection(upstream.hostname, upstream.port, timeout=60)
-                    try:
-                        conn.request(self.command, self.path, body, dict(self.headers))
-                        resp = conn.getresponse()
-                        status, headers, answer = resp.status, dict(resp.getheaders()), resp.read()
-                    finally:
-                        conn.close()
-                self.send_response(status)
-                for k, v in headers.items():
-                    if k.lower() not in ("content-length", "transfer-encoding", "connection"):
-                        self.send_header(k, v)
-                self.send_header("content-length", str(len(answer)))
-                self.end_headers()
-                self.wfile.write(answer)
-
-            do_GET = do_POST = do_PUT = _forward
-
-            def log_message(self, *args):
-                pass
-
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.url = f"http://127.0.0.1:{self.server.server_port}"
-
-    def close(self):
-        self.server.shutdown()
-        self.server.server_close()
+    def _call(self, method, path, body=None, traceparent=None, conn=None, broken_off=None):
+        if path.endswith("/heartbeat"):
+            raise TransportError("cut off")
+        return super()._call(method, path, body, traceparent, conn, broken_off)
 
 
 class DeadlineUnitTest(unittest.TestCase):
@@ -652,9 +613,7 @@ class DeadlineTest(unittest.TestCase):
 
     def test_a_worker_cut_off_from_the_orchestrator_stops_its_handler(self):
         self.client.configure_queue(self.queue, retry_backoff_ms=10, lease_ms=1000, max_attempts=1)
-        proxy = _CutOff(os.environ["ORCH_URL"].split(",")[0])
-        self.addCleanup(proxy.close)
-        cut_off = Client(proxy.url, token=os.environ.get("API_TOKEN"))
+        cut_off = _CutOff.from_env()
         self.addCleanup(cut_off.close)
         worker = Worker(cut_off, self.queue, concurrency=1)
         self.addCleanup(worker.stop)

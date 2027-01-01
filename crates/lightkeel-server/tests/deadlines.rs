@@ -2,7 +2,12 @@
 //! waiting to hear it from the orchestrator, gives outgoing calls no more time than is left,
 //! stops by itself when it can no longer renew its lease, and keeps heartbeating while
 //! blocking code runs.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
