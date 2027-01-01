@@ -215,7 +215,36 @@ func TestAWorkerCutOffFromTheOrchestratorStopsItsHandler(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the handler ran on without a lease")
 	}
-	if ran < 900*time.Millisecond || ran > 1600*time.Millisecond {
-		t.Fatal("stopped after", ran, "; the lease is 1 s")
+	if ran < 800*time.Millisecond || ran > 1600*time.Millisecond {
+		t.Fatal("stopped after", ran, "; the lease is 1 s, and the worker stops with a tenth left")
+	}
+}
+
+func TestATimedOutAttemptIsRetriedOnceItsHandlerStops(t *testing.T) {
+	ctx, client, w := setup(t)
+	// Leases of 30 s: unless the worker says it stopped, the retry waits for them.
+	config := QueueConfig{RetryBackoffMs: 10, LeaseMs: 30_000, MaxAttempts: 2}
+	check(t, client.ConfigureQueue(ctx, w.queue, config))
+	var firstEnded time.Time
+	w.On(w.queue, func(ctx context.Context, e *Execution) (any, error) {
+		if e.Attempt == 1 {
+			<-ctx.Done()
+			firstEnded = time.Now()
+			return nil, ctx.Err()
+		}
+		if firstEnded.IsZero() || time.Now().Before(firstEnded) {
+			return nil, Fatal(errors.New("the retry started before the first attempt stopped"))
+		}
+		return e.Attempt, nil
+	})
+	start(t, w)
+	began := time.Now()
+	task, err := client.Run(ctx, Request{Queue: w.queue, TimeoutMs: 1000})
+	check(t, err)
+	if string(task.Result) != "2" {
+		t.Fatal(task)
+	}
+	if took := time.Since(began); took > 4*time.Second {
+		t.Fatal("the retry waited for the lease:", took)
 	}
 }

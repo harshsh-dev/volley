@@ -1053,3 +1053,86 @@ async fn a_task_created_and_removed_in_one_batch_is_listed_once_as_finished() {
         .unwrap();
     assert_eq!(n, 0, "the task itself is removed");
 }
+
+/// A retry that waits for its timed-out attempt to stop keeps waiting after a restart, for
+/// the same time, and the worker's word still ends the wait. The queue's choice to overlap
+/// attempts is kept too.
+#[tokio::test]
+async fn a_wait_for_an_attempt_to_stop_survives_a_restart() {
+    let Some(store) = fresh_store().await else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return;
+    };
+    let now = Instant::now();
+    let ms = |n| now + Duration::from_millis(n);
+    let mut s = Scheduler::new(QueueConfig::default(), Duration::from_secs(60));
+    let config = |overlap_attempts| QueueConfig {
+        lease_ms: 5_000,
+        retry_backoff_ms: 10,
+        overlap_attempts,
+        ..QueueConfig::default()
+    };
+    s.configure_queue("q", config(false)).unwrap();
+    s.configure_queue("overlapping", config(true)).unwrap();
+    let timed = SubmitRequest {
+        timeout_ms: Some(100),
+        max_attempts: Some(2),
+        ..req(None)
+    };
+    let id = s.submit(timed, now).unwrap().0.id;
+    let lease = s.poll("q", 1, now).pop().unwrap();
+    s.tick(ms(100));
+    assert!(s.get(id).unwrap().stopping);
+    store.apply(&coalesce(s.drain_changes())).await.unwrap();
+
+    let stored: (Option<serde_json::Value>,) =
+        sqlx::query_as("SELECT stopping FROM lightkeel_tasks WHERE id = $1")
+            .bind(id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    let stored = stored.0.expect("the wait is stored");
+    assert_eq!(stored["lease_token"], json!(lease.lease_token));
+
+    let restore = || async {
+        let snap = store.load().await.unwrap();
+        let overlap = snap
+            .queues
+            .iter()
+            .find(|(name, _)| name == "overlapping")
+            .map(|(_, c)| c.overlap_attempts);
+        assert_eq!(overlap, Some(true));
+        Scheduler::restore(
+            QueueConfig::default(),
+            Duration::from_secs(60),
+            snap.queues,
+            snap.tasks,
+            snap.graphs,
+            Instant::now(),
+        )
+        .unwrap()
+    };
+    let mut r = restore().await;
+    let v = r.get(id).unwrap();
+    assert_eq!(v.state, TaskState::RetryWait);
+    assert!(v.stopping);
+    r.tick(Instant::now() + Duration::from_millis(1_000));
+    assert!(r.poll("q", 1, Instant::now()).is_empty(), "still waiting");
+
+    // The worker's word ends it, and the end is stored.
+    r.stopped(id, lease.lease_token, Instant::now()).unwrap();
+    assert!(!r.get(id).unwrap().stopping);
+    store.apply(&coalesce(r.drain_changes())).await.unwrap();
+    let stored: (Option<serde_json::Value>,) =
+        sqlx::query_as("SELECT stopping FROM lightkeel_tasks WHERE id = $1")
+            .bind(id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(stored.0, None);
+    let mut r = restore().await;
+    assert!(!r.get(id).unwrap().stopping);
+    let later = Instant::now() + Duration::from_millis(50);
+    r.tick(later);
+    assert_eq!(r.poll("q", 1, later).pop().unwrap().attempt, 2);
+}

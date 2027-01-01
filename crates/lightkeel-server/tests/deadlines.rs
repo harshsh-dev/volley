@@ -274,7 +274,8 @@ async fn an_outgoing_call_never_outlives_the_attempt() {
 
 #[tokio::test]
 async fn a_worker_that_cannot_renew_its_lease_stops_the_handler() {
-    // Heartbeats every ~333 ms, all refused: after 1 s the lease may be someone else's.
+    // Heartbeats every ~333 ms, all refused: after 1 s the lease may be someone else's, so
+    // the worker stops with a tenth of it left.
     let (client, cut, runs, queue) = setup(1_000).await;
     cut.0.store(true, Ordering::SeqCst);
     client
@@ -295,8 +296,8 @@ async fn a_worker_that_cannot_renew_its_lease_stops_the_handler() {
     };
     let ran = ended - started;
     assert!(
-        ran >= Duration::from_millis(900) && ran < Duration::from_millis(1_300),
-        "stopped after {ran:?}; the lease was 1 s"
+        ran >= Duration::from_millis(800) && ran < Duration::from_millis(1_300),
+        "stopped after {ran:?}; the lease was 1 s, and the worker stops with a tenth left"
     );
 }
 

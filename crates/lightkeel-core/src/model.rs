@@ -117,6 +117,12 @@ pub struct QueueConfig {
     /// New tasks are refused (`Error::QueueClosed`); a known idempotency key still returns its
     /// task. Changed like `paused`.
     pub reject_submits: bool,
+    /// Lets a retry start while the attempt before it may still run. By default, after a
+    /// timeout the retry waits until the old attempt's worker confirms it stopped, or until
+    /// `lease_ms` after its last heartbeat, and a lease is saved before a worker gets it. Set it
+    /// for work that is safe to run twice at once and needs the fastest retry.
+    #[serde(skip_serializing_if = "is_false")]
+    pub overlap_attempts: bool,
 }
 
 /// Default for [`QueueConfig::idempotency_ttl_ms`]: 7 days.
@@ -137,6 +143,7 @@ impl Default for QueueConfig {
             resource: None,
             paused: false,
             reject_submits: false,
+            overlap_attempts: false,
         }
     }
 }
@@ -368,6 +375,10 @@ pub struct TaskView {
     /// While waiting for a retry: when it starts (unix ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_retry_at_ms: Option<u64>,
+    /// After a timeout: the retry waits until the attempt that timed out has stopped, as its
+    /// worker confirms or at the latest `lease_ms` after its last heartbeat.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stopping: bool,
     /// Milliseconds since the Unix epoch. Set on archived tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at_ms: Option<u64>,
@@ -433,6 +444,7 @@ impl KeyRecord {
             archived: true,
             retry: None,
             next_retry_at_ms: None,
+            stopping: false,
             finished_at_ms: Some(self.finished_at_ms),
             spawned_by: None,
             children: Vec::new(),
@@ -633,6 +645,22 @@ pub struct TaskRecord {
     pub signals: Option<TaskSignals>,
     #[serde(default, skip_serializing_if = "Labels::is_empty")]
     pub labels: Labels,
+    /// After a timeout: the attempt that has to stop before the retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopping: Option<Stopping>,
+}
+
+/// An attempt that timed out and may still run on its worker: the retry waits until it has
+/// stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stopping {
+    /// Lease token of the attempt; its worker confirms with it.
+    pub lease_token: u64,
+    /// When it counts as stopped without a word from its worker: its last heartbeat plus
+    /// `lease_ms`, after which a worker that cannot renew its lease stops by itself.
+    pub stop_by_ms: u64,
+    /// When the wait began.
+    pub since_ms: u64,
 }
 
 impl TaskRecord {

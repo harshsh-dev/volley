@@ -519,10 +519,12 @@ func (w *Worker) execute(base context.Context, log *slog.Logger, e *Execution) {
 	}
 	if errors.Is(err, ErrLeaseLost) || errors.Is(context.Cause(ctx), ErrLeaseLost) {
 		log.Warn("lease lost; giving up this attempt")
+		e.stopped(base, log)
 		return
 	}
 	if err != nil && errors.Is(context.Cause(ctx), ErrTimedOut) {
 		log.Warn("the attempt timed out; the orchestrator records it", "error", err)
+		e.stopped(base, log)
 		return
 	}
 	o := outcome{Status: "success"}
@@ -559,7 +561,9 @@ func call(ctx context.Context, h Handler, name string, e *Execution) (result any
 // last heartbeat that was answered: past that, another worker may have the execution, so
 // the handler is stopped with ErrLeaseLost, also when the orchestrator cannot be reached.
 func (e *Execution) heartbeats(ctx context.Context, log *slog.Logger) {
-	lease := min(time.Duration(e.LeaseMs), 86_400_000) * time.Millisecond
+	// Measured here from when a heartbeat was sent, the orchestrator's lease started a
+	// little earlier: stopping with a tenth of it left keeps the two from overlapping.
+	lease := min(time.Duration(e.LeaseMs), 86_400_000) * time.Millisecond * 9 / 10
 	every := min(max(time.Duration(e.LeaseMs/3), 100), 3_600_000) * time.Millisecond
 	heldUntil := time.Now().Add(lease)
 	for {
@@ -567,7 +571,7 @@ func (e *Execution) heartbeats(ctx context.Context, log *slog.Logger) {
 		case <-ctx.Done():
 			return
 		case <-time.After(time.Until(heldUntil)):
-			log.Warn("no heartbeat answered for the whole lease; stopping, as another worker may have the execution")
+			log.Warn("no heartbeat answered within the lease; stopping, as another worker may have the execution")
 			e.cancel(ErrLeaseLost)
 			return
 		case <-time.After(every):
@@ -575,6 +579,7 @@ func (e *Execution) heartbeats(ctx context.Context, log *slog.Logger) {
 		var ack struct {
 			CancelRequested bool `json:"cancel_requested"`
 		}
+		sent := time.Now()
 		beat, stop := context.WithDeadline(ctx, heldUntil)
 		err := e.post(beat, "heartbeat", map[string]any{"lease_token": e.FencingToken}, &ack)
 		stop()
@@ -588,10 +593,21 @@ func (e *Execution) heartbeats(ctx context.Context, log *slog.Logger) {
 			log.Warn("heartbeat failed", "error", err)
 			continue
 		}
-		heldUntil = time.Now().Add(lease)
+		heldUntil = sent.Add(lease)
 		if ack.CancelRequested {
 			e.cancel(context.Canceled)
 		}
+	}
+}
+
+// stopped tells the orchestrator that the handler has stopped without an outcome, so that
+// the next attempt need not wait for the lease to run out. Best effort: when the
+// orchestrator cannot be reached, the attempt counts as stopped once its lease has run out.
+func (e *Execution) stopped(ctx context.Context, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := e.post(ctx, "stopped", map[string]any{"lease_token": e.FencingToken}, nil); err != nil {
+		log.Debug("could not say the attempt stopped; its lease runs out instead", "error", err)
 	}
 }
 
@@ -603,7 +619,11 @@ func (e *Execution) report(ctx context.Context, log *slog.Logger, o outcome) {
 	for {
 		err := e.post(ctx, "complete", map[string]any{"lease_token": e.FencingToken, "outcome": o}, nil)
 		switch {
-		case err == nil || leaseLost(err):
+		case err == nil:
+			return
+		case leaseLost(err):
+			// It timed out meanwhile, say: the handler has stopped all the same.
+			e.stopped(ctx, log)
 			return
 		case rejected(err):
 			log.Warn("the orchestrator refused the outcome", "error", err)

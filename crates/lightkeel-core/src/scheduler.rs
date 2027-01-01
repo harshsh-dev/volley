@@ -24,8 +24,8 @@ use crate::model::{
     AuditEntry, BlockView, Change, Checkpoint, ChildGroup, DeadLetter, EffectiveRetry, FailedBlock,
     Failure, GraphRecord, KeyRecord, Labels, LeasedTask, MAX_IDEMPOTENCY_TTL_MS, Outcome,
     PageRequest, PagedCount, QueueAction, QueueConfig, QueueStats, RetryPolicy, SleepAck,
-    SpawnedBy, Stored, SubmitRequest, TaskId, TaskRecord, TaskState, TaskSummary, TaskView,
-    Timeouts,
+    SpawnedBy, Stopping, Stored, SubmitRequest, TaskId, TaskRecord, TaskState, TaskSummary,
+    TaskView, Timeouts,
 };
 use crate::packed::Packed;
 use crate::plan::{Actions, BlockState, Graph, NodeStatus, Step};
@@ -114,6 +114,15 @@ pub enum Event {
     LeaseExpired {
         run: RunRef,
         queue: String,
+    },
+    /// An attempt that timed out has stopped, so its retry may start: its worker said so
+    /// (`confirmed`), or `lease_ms` passed after its last heartbeat. `waited` is how long the
+    /// retry waited for it.
+    AttemptStopped {
+        run: RunRef,
+        queue: String,
+        waited: Duration,
+        confirmed: bool,
     },
     /// An execution ran out of time: one attempt (`timeout_ms`) or all of them
     /// (`max_duration_ms`, then `total` is true).
@@ -226,6 +235,12 @@ struct Task {
     retry_at: Option<Instant>,
     lease_token: Option<u64>,
     lease_expires: Option<Instant>,
+    /// Last heartbeat (or lease start) plus `lease_ms`: after it, a worker that could not
+    /// renew its lease has stopped the attempt by itself. Unlike `lease_expires`, not cut
+    /// short by a deadline.
+    held_until: Option<Instant>,
+    /// After a timeout: the attempt that has to stop before the retry.
+    stopping: Option<StopWait>,
     cancel_requested: bool,
     /// True while the task counts against its key's `max_per_key`.
     holds_key_slot: bool,
@@ -253,6 +268,32 @@ struct Task {
     labels: Option<Box<Labels>>,
     /// See `Task::compact`.
     compacted: bool,
+}
+
+/// An attempt that timed out and may still run: see `Stopping`.
+#[derive(Debug, Clone, Copy)]
+struct StopWait {
+    lease_token: u64,
+    stop_by: Instant,
+    since: Instant,
+}
+
+impl StopWait {
+    fn record(&self, clock: Clock) -> Stopping {
+        Stopping {
+            lease_token: self.lease_token,
+            stop_by_ms: clock.ms_of(self.stop_by),
+            since_ms: clock.ms_of(self.since),
+        }
+    }
+
+    fn from_record(r: Stopping, clock: Clock) -> Self {
+        Self {
+            lease_token: r.lease_token,
+            stop_by: clock.instant_of(r.stop_by_ms),
+            since: clock.instant_of(r.since_ms),
+        }
+    }
 }
 
 /// Time limits of an execution and their deadlines.
@@ -354,6 +395,7 @@ impl Task {
             archived: false,
             retry: None,
             next_retry_at_ms: None,
+            stopping: self.stopping.is_some(),
             finished_at_ms: None,
             spawned_by: self.spawned_by.as_deref().cloned(),
             children: self.children.clone(),
@@ -429,6 +471,7 @@ impl Task {
             children: self.children.clone(),
             signals: self.signals.as_deref().cloned(),
             labels: self.labels.as_deref().cloned().unwrap_or_default(),
+            stopping: self.stopping.map(|w| w.record(clock)),
         }
     }
 
@@ -454,6 +497,9 @@ impl Task {
             retry_at: r.retry_at_ms.map(|ms| clock.instant_of(ms)),
             lease_token: r.lease_token,
             lease_expires: r.lease_expires_ms.map(|ms| clock.instant_of(ms)),
+            // Not stored: the saved end of the lease is the best guess after a restart.
+            held_until: r.lease_expires_ms.map(|ms| clock.instant_of(ms)),
+            stopping: r.stopping.map(|w| StopWait::from_record(w, clock)),
             cancel_requested: r.cancel_requested,
             holds_key_slot: false,
             result: r.result.map(Packed::from),
@@ -632,6 +678,8 @@ pub struct Scheduler {
     deadlines: BTreeSet<(Instant, TaskId)>,
     leases: BTreeSet<(Instant, u64, TaskId)>,
     retries: BTreeSet<(Instant, TaskId)>,
+    /// When attempts that timed out count as stopped (see `Stopping`).
+    stops: BTreeSet<(Instant, TaskId)>,
     /// Wake-up times of sleeping executions and delayed multi-block tasks.
     timers: BTreeSet<(Instant, TaskId)>,
     finished: VecDeque<(Instant, TaskId)>,
@@ -790,6 +838,7 @@ impl GraphTask {
             archived: false,
             retry: None,
             next_retry_at_ms: None,
+            stopping: false,
             finished_at_ms: None,
             spawned_by: self.spawned_by.as_deref().cloned(),
             children: Vec::new(),
@@ -1042,6 +1091,7 @@ impl Scheduler {
             deadlines: BTreeSet::new(),
             leases: BTreeSet::new(),
             retries: BTreeSet::new(),
+            stops: BTreeSet::new(),
             timers: BTreeSet::new(),
             finished: VecDeque::new(),
             default_config,
@@ -1825,6 +1875,8 @@ impl Scheduler {
             retry_at: None,
             lease_token: None,
             lease_expires: None,
+            held_until: None,
+            stopping: None,
             cancel_requested: false,
             holds_key_slot: false,
             result: None,
@@ -2439,6 +2491,7 @@ impl Scheduler {
             task.started_at = Some(now);
             task.lease_token = Some(token);
             task.lease_expires = Some(expires);
+            task.held_until = Some(now + Duration::from_millis(lease_ms));
             let queue_wait = now.saturating_duration_since(task.ready_since);
             let graph = task
                 .parent
@@ -2521,6 +2574,7 @@ impl Scheduler {
         let task = self.running_task_mut(id, token)?;
         let expires = task.lease_end(now, lease_ms);
         task.lease_expires = Some(expires);
+        task.held_until = Some(now + Duration::from_millis(lease_ms));
         let ack = HeartbeatAck {
             cancel_requested: task.cancel_requested,
             queue_paused,
@@ -2884,6 +2938,12 @@ impl Scheduler {
                 self.remove_from_waiting(id);
                 self.finish(id, TaskState::Cancelled, None, now);
             }
+            // Its attempt may still run: it ends as cancelled once that has stopped, so that
+            // failure steps never run beside it.
+            TaskState::RetryWait if task.stopping.is_some() => {
+                task.cancel_requested = true;
+                self.dirty.insert(id);
+            }
             TaskState::RetryWait => {
                 if let Some(queue) = self.queues.get_mut(&task.queue) {
                     queue.retry_wait = queue.retry_wait.saturating_sub(1);
@@ -2936,6 +2996,7 @@ impl Scheduler {
         };
         task.state = state;
         task.finished_at = Some(now);
+        task.stopping = None;
         self.dirty.insert(id);
         if error.is_some() {
             task.error = error;
@@ -3037,6 +3098,179 @@ impl Scheduler {
         }
     }
 
+    /// A worker stopped an attempt without an outcome: it timed out, lost its lease or could
+    /// not reach the orchestrator. Ends the lease at once, so the execution is retried, or
+    /// ends, without waiting for the lease to expire; and a retry that waits for this attempt
+    /// to stop may start. Any other token belongs to an attempt that is already over, and
+    /// changes nothing, so a worker may send this more than once.
+    pub fn stopped(&mut self, id: TaskId, token: u64, now: Instant) -> Result<(), Error> {
+        let task = self.tasks.get(&id).ok_or(Error::NotFound(id))?;
+        if task.stopping.is_some_and(|w| w.lease_token == token) {
+            self.end_stopping(id, now, true);
+        } else if task.state == TaskState::Running && task.lease_token == Some(token) {
+            self.end_lease(id, now, true);
+        } else {
+            return Ok(());
+        }
+        self.pump(now);
+        Ok(())
+    }
+
+    /// Ends the lease of a running execution that has no outcome: it ran out of time, its
+    /// lease expired, or (`confirmed`) its worker said it stopped the attempt.
+    fn end_lease(&mut self, id: TaskId, now: Instant, confirmed: bool) {
+        let Some(task) = self.tasks.get_mut(&id) else {
+            return;
+        };
+        let token = task.lease_token.take();
+        task.lease_expires = None;
+        let held_until = task.held_until.take();
+        let queue_name = task.queue.clone();
+        let run = task.run_ref();
+        let can_retry = task.attempt < task.max_attempts && !task.cancel_requested;
+        // Which time limit, if any, ended the lease: (all attempts, error). A cancelled
+        // execution ends as cancelled instead.
+        let timed_out = match task.limits.as_ref() {
+            _ if task.cancel_requested => None,
+            Some(l) if l.total_passed(now) => Some((true, l.total_error())),
+            Some(l) if l.attempt_deadline.is_some_and(|d| d <= now) => Some((
+                false,
+                format!(
+                    "timed out: the attempt took longer than timeout_ms ({} ms)",
+                    l.timeout_ms.unwrap_or(0)
+                ),
+            )),
+            _ => None,
+        };
+        let overlap = self
+            .queues
+            .get(&queue_name)
+            .map_or(self.default_config.overlap_attempts, |q| {
+                q.config.overlap_attempts
+            });
+        if let Some(queue) = self.queues.get_mut(&queue_name) {
+            queue.running = queue.running.saturating_sub(1);
+        }
+        if let Some((total, error)) = timed_out {
+            self.events.push(Event::TimedOut {
+                run,
+                queue: queue_name,
+                total,
+            });
+            if can_retry && !total {
+                // The worker may not know yet, and run on: unless it said it stopped, the
+                // retry waits for it.
+                match (token, held_until) {
+                    (Some(token), Some(stop_by)) if !overlap && !confirmed && stop_by > now => {
+                        self.begin_stopping(id, token, stop_by, error, now);
+                    }
+                    _ => self.schedule_retry(id, error, now),
+                }
+            } else {
+                self.finish(id, TaskState::Failed, Some(error), now);
+            }
+            return;
+        }
+        if !confirmed {
+            self.events.push(Event::LeaseExpired {
+                run: run.clone(),
+                queue: queue_name.clone(),
+            });
+        }
+        if can_retry {
+            // Keeps its key slot, so per-key order is preserved.
+            self.dirty.insert(id);
+            if let Some(task) = self.tasks.get_mut(&id) {
+                task.state = TaskState::Queued;
+                task.ready_since = now;
+                let key = task.ready_key();
+                if let Some(queue) = self.queues.get_mut(&task.queue) {
+                    queue.ready.insert(key);
+                }
+            }
+            if confirmed {
+                // Pollers wake up for it, as for an expired lease.
+                self.events.push(Event::Requeued {
+                    queue: queue_name.clone(),
+                });
+            }
+            self.events.push(Event::Retrying {
+                run,
+                queue: queue_name,
+                backoff: Duration::ZERO,
+            });
+        } else if self.tasks.get(&id).is_some_and(|t| t.cancel_requested) {
+            let error = if confirmed {
+                "stopped after cancel"
+            } else {
+                "lease expired after cancel"
+            };
+            self.finish(id, TaskState::Cancelled, Some(error.into()), now);
+        } else {
+            let error = if confirmed {
+                "the worker stopped the attempt without an outcome"
+            } else {
+                "lease expired"
+            };
+            self.finish(id, TaskState::Failed, Some(error.into()), now);
+        }
+    }
+
+    /// After a timeout: keeps the retry back until the attempt has stopped, at the latest at
+    /// `stop_by`. It waits as `retry_wait` and keeps its key slot.
+    fn begin_stopping(
+        &mut self,
+        id: TaskId,
+        lease_token: u64,
+        stop_by: Instant,
+        error: String,
+        now: Instant,
+    ) {
+        let Some(task) = self.tasks.get_mut(&id) else {
+            return;
+        };
+        task.state = TaskState::RetryWait;
+        task.retry_at = None;
+        task.error = Some(error);
+        task.stopping = Some(StopWait {
+            lease_token,
+            stop_by,
+            since: now,
+        });
+        self.stops.insert((stop_by, id));
+        self.dirty.insert(id);
+        if let Some(queue) = self.queues.get_mut(&task.queue) {
+            queue.retry_wait += 1;
+        }
+    }
+
+    /// The attempt that timed out has stopped: its retry wait starts now, or it ends as
+    /// cancelled if that was asked for meanwhile.
+    fn end_stopping(&mut self, id: TaskId, now: Instant, confirmed: bool) {
+        let Some(task) = self.tasks.get_mut(&id) else {
+            return;
+        };
+        let Some(wait) = task.stopping.take() else {
+            return;
+        };
+        self.dirty.insert(id);
+        if let Some(queue) = self.queues.get_mut(&task.queue) {
+            queue.retry_wait = queue.retry_wait.saturating_sub(1);
+        }
+        self.events.push(Event::AttemptStopped {
+            run: task.run_ref(),
+            queue: task.queue.clone(),
+            waited: now.saturating_duration_since(wait.since),
+            confirmed,
+        });
+        if task.cancel_requested {
+            self.finish(id, TaskState::Cancelled, None, now);
+        } else {
+            let error = task.error.clone().unwrap_or_default();
+            self.schedule_retry(id, error, now);
+        }
+    }
+
     /// Housekeeping: expires leases and start deadlines, starts due retries and
     /// forgets finished tasks past retention. Call every few hundred milliseconds.
     pub fn tick(&mut self, now: Instant) {
@@ -3046,7 +3280,7 @@ impl Scheduler {
                 break;
             }
             self.leases.pop_first();
-            let Some(task) = self.tasks.get_mut(&id) else {
+            let Some(task) = self.tasks.get(&id) else {
                 continue;
             };
             if task.state != TaskState::Running
@@ -3055,70 +3289,22 @@ impl Scheduler {
             {
                 continue;
             }
-            task.lease_token = None;
-            task.lease_expires = None;
-            let queue_name = task.queue.clone();
-            let run = task.run_ref();
-            let can_retry = task.attempt < task.max_attempts && !task.cancel_requested;
-            // Which time limit, if any, ended the lease: (all attempts, error). A cancelled
-            // execution ends as cancelled instead.
-            let timed_out = match task.limits.as_ref() {
-                _ if task.cancel_requested => None,
-                Some(l) if l.total_passed(now) => Some((true, l.total_error())),
-                Some(l) if l.attempt_deadline.is_some_and(|d| d <= now) => Some((
-                    false,
-                    format!(
-                        "timed out: the attempt took longer than timeout_ms ({} ms)",
-                        l.timeout_ms.unwrap_or(0)
-                    ),
-                )),
-                _ => None,
-            };
-            if let Some(queue) = self.queues.get_mut(&queue_name) {
-                queue.running = queue.running.saturating_sub(1);
+            self.end_lease(id, now, false);
+        }
+
+        // Attempts that timed out and count as stopped by now: their retries may start.
+        while let Some(&(at, id)) = self.stops.first() {
+            if at > now {
+                break;
             }
-            if let Some((total, error)) = timed_out {
-                self.events.push(Event::TimedOut {
-                    run,
-                    queue: queue_name,
-                    total,
-                });
-                if can_retry && !total {
-                    self.schedule_retry(id, error, now);
-                } else {
-                    self.finish(id, TaskState::Failed, Some(error), now);
-                }
-                continue;
-            }
-            self.events.push(Event::LeaseExpired {
-                run: run.clone(),
-                queue: queue_name.clone(),
-            });
-            if can_retry {
-                // Keeps its key slot, so per-key order is preserved.
-                self.dirty.insert(id);
-                if let Some(task) = self.tasks.get_mut(&id) {
-                    task.state = TaskState::Queued;
-                    task.ready_since = now;
-                    let key = task.ready_key();
-                    if let Some(queue) = self.queues.get_mut(&task.queue) {
-                        queue.ready.insert(key);
-                    }
-                }
-                self.events.push(Event::Retrying {
-                    run,
-                    queue: queue_name,
-                    backoff: Duration::ZERO,
-                });
-            } else if self.tasks.get(&id).is_some_and(|t| t.cancel_requested) {
-                self.finish(
-                    id,
-                    TaskState::Cancelled,
-                    Some("lease expired after cancel".into()),
-                    now,
-                );
-            } else {
-                self.finish(id, TaskState::Failed, Some("lease expired".into()), now);
+            self.stops.pop_first();
+            if self
+                .tasks
+                .get(&id)
+                .and_then(|t| t.stopping)
+                .is_some_and(|w| w.stop_by == at)
+            {
+                self.end_stopping(id, now, false);
             }
         }
 
@@ -3503,7 +3689,10 @@ impl Scheduler {
                     }
                 }
                 TaskState::RetryWait => {
-                    s.retries.insert((task.retry_at.unwrap_or(now), id));
+                    match task.stopping {
+                        Some(w) => s.stops.insert((w.stop_by, id)),
+                        None => s.retries.insert((task.retry_at.unwrap_or(now), id)),
+                    };
                     if let Some(q) = s.queues.get_mut(&task.queue) {
                         q.retry_wait += 1;
                         if let Some(key) = &task.concurrency_key {

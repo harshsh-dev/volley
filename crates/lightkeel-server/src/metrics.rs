@@ -43,6 +43,7 @@ pub struct Metrics {
     schedule_runs: IntCounterVec,
     paged_in: IntCounterVec,
     wake_lag: HistogramVec,
+    stop_wait: HistogramVec,
     tasks_in_memory: IntGauge,
     leader: IntGauge,
     task_graphs_finished: IntCounterVec,
@@ -278,6 +279,12 @@ impl Metrics {
                 "How late timers fire after their due time (delay_ms and sleep)",
                 &["queue"],
             )?,
+            stop_wait: histogram(
+                &r,
+                "attempt_stop_wait_seconds",
+                "How long a retry after a timeout waited for the attempt before it to stop",
+                &["queue"],
+            )?,
             tasks_in_memory,
             task_graphs_finished: counter(
                 &r,
@@ -368,6 +375,10 @@ impl Metrics {
                 .wake_lag
                 .with_label_values(&[queue.as_str()])
                 .observe(lag.as_secs_f64()),
+            Event::AttemptStopped { queue, waited, .. } => self
+                .stop_wait
+                .with_label_values(&[queue.as_str()])
+                .observe(waited.as_secs_f64()),
             Event::Sleeping { .. } | Event::Awaiting { .. } | Event::AwaitingSignal { .. } => {}
             Event::Signalled { queue, .. } => {
                 self.signals

@@ -22,6 +22,8 @@ What they do for you:
 - Take only as many tasks as there are free slots, and keep their leases while the handlers run.
 - Any error is retried until the attempts run out, unless it is marked as fatal.
 - A finished result is reported again after a short outage, as long as the lease lasts.
+- A handler stopped at its deadline, or because the lease was lost, is reported as stopped, so that its retry
+  starts without waiting for the lease to run out ([one attempt at a time](../docs/BLOCKS.md#timeouts)).
 - When the worker stops (SIGTERM), it takes no new tasks and finishes the running ones.
 - Submitting is safe to retry: without an idempotency key, a random one is sent, kept only as long as the task.
 - With a key of yours, submitting it again returns the first task for 7 days by default, even after the task was

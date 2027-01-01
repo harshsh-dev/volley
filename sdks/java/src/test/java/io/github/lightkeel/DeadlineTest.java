@@ -21,6 +21,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -126,6 +127,32 @@ class DeadlineTest {
         }
 
         @Test
+        void aTimedOutAttemptIsRetriedOnceItsHandlerStops() {
+            // Leases of 30 s: unless the worker says it stopped, the retry waits for them.
+            client.configureQueue(queue, Map.of(
+                    "retry_backoff_ms", 10, "lease_ms", 30_000, "max_attempts", 2, "overlap_attempts", false));
+            AtomicLong firstEnded = new AtomicLong();
+            worker.on(queue, ctx -> {
+                if (ctx.attempt() == 1) {
+                    try {
+                        Thread.sleep(60_000);
+                    } finally {
+                        firstEnded.set(System.nanoTime());
+                    }
+                }
+                if (firstEnded.get() == 0 || System.nanoTime() - firstEnded.get() < 0) {
+                    throw new FatalException("the retry started before the first attempt stopped");
+                }
+                return ctx.attempt();
+            }).start();
+            long began = System.nanoTime();
+            Task done = client.run(queue, null, null, new TaskOptions().timeoutMs(1000));
+            assertEquals(2, done.result(Integer.class));
+            long took = (System.nanoTime() - began) / 1_000_000;
+            assertTrue(took < 4000, "the retry waited for the lease: " + took + " ms");
+        }
+
+        @Test
         void aCallNeverOutlivesTheAttempt() throws Exception {
             try (ServerSocket silent = new ServerSocket(0)) {
                 List<Socket> held = new CopyOnWriteArrayList<>();
@@ -228,7 +255,7 @@ class DeadlineTest {
                 client.submit(queue, null);
                 Long took = ran.poll(5, TimeUnit.SECONDS);
                 assertNotNull(took, "the handler ran on without a lease");
-                assertTrue(took >= 900 && took < 1600, "stopped after " + took + " ms; the lease is 1 s");
+                assertTrue(took >= 800 && took < 1600, "stopped after " + took + " ms; the lease is 1 s, less a tenth");
             } finally {
                 proxy.stop(0);
             }

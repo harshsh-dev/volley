@@ -48,4 +48,6 @@ mod schedule_tests;
 #[cfg(test)]
 mod signal_tests;
 #[cfg(test)]
+mod stopping_tests;
+#[cfg(test)]
 mod tests;

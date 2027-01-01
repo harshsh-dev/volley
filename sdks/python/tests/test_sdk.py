@@ -560,6 +560,28 @@ class DeadlineTest(unittest.TestCase):
         self.assertEqual(len(ran), 1)
         self.assertTrue(0.9 <= ran[0] < 1.5, f"stopped after {ran[0]:.3f} s; the deadline was 1 s")
 
+    def test_a_timed_out_attempt_is_retried_once_its_handler_stops(self):
+        # Leases of 30 s: unless the worker says it stopped, the retry waits for them.
+        self.client.configure_queue(self.queue, retry_backoff_ms=10, lease_ms=30_000, max_attempts=2)
+        first_ended = []
+
+        @self.worker.on(self.queue)
+        async def hang_once(ctx):
+            if ctx.attempt == 1:
+                try:
+                    await asyncio.sleep(60)
+                finally:
+                    first_ended.append(time.monotonic())
+            if not first_ended or time.monotonic() < first_ended[0]:
+                raise FatalError("the retry started before the first attempt stopped")
+            return ctx.attempt
+
+        self.worker.start()
+        began = time.monotonic()
+        self.assertEqual(self.client.run(self.queue, timeout_ms=1000, timeout=20).result, 2)
+        took = time.monotonic() - began
+        self.assertLess(took, 4, f"the retry waited for the lease: {took:.1f} s")
+
     def test_a_blocking_handler_is_told_at_its_deadline(self):
         seen = []
 
@@ -632,7 +654,7 @@ class DeadlineTest(unittest.TestCase):
         while not seen and time.monotonic() < end:
             time.sleep(0.02)
         self.assertTrue(seen, "the handler ran on without a lease")
-        self.assertTrue(0.9 <= seen[0] < 1.6, f"stopped after {seen[0]:.3f} s; the lease is 1 s")
+        self.assertTrue(0.8 <= seen[0] < 1.6, f"stopped after {seen[0]:.3f} s; the lease is 1 s, less a tenth")
 
 
 class SignalOutcomeTest(unittest.TestCase):
