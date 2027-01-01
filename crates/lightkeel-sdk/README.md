@@ -88,6 +88,28 @@ async fn handle(&self, mut ctx: TaskContext) -> Result<Value, HandlerError> {
 
 `GET /v1/tasks/{id}/children?group=rows` lists them. Details: [child tasks](https://github.com/lightkeel/lightkeel/blob/main/docs/BLOCKS.md#child-tasks-dynamic-fan-out).
 
+## Deadlines and outgoing calls
+
+With `timeout_ms` or `max_duration_ms`, the worker drops the handler's future at the attempt's deadline,
+without waiting for a heartbeat. It also stops the handler when no heartbeat has been answered for the
+whole lease, since another worker may have the execution then. Give outgoing calls no more time than is
+left:
+
+```rust
+async fn handle(&self, ctx: TaskContext) -> Result<Value, HandlerError> {
+    // At most 10 s, and never past the attempt's deadline (less 50 ms).
+    let resp = ctx
+        .send(ctx.http().post("https://payments.example/charge"), Duration::from_secs(10))
+        .await?;
+    // Blocking code goes to a bounded pool, so that heartbeats and deadlines go on.
+    let digest = ctx.run_blocking(move || expensive_hash()).await?;
+    Ok(json!({ "status": resp.status().as_u16(), "digest": digest }))
+}
+```
+
+`ctx.remaining()` tells the time left and `ctx.timeout_for(own)` the timeout to give another client. See
+[timeouts](../../docs/BLOCKS.md#timeouts).
+
 ## Rate limits
 
 A queue whose resource is in `per_call` mode is limited only where the handler asks, right before each call:

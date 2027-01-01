@@ -2,7 +2,14 @@ package io.github.lightkeel;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -11,6 +18,12 @@ import java.util.concurrent.TimeUnit;
 
 /** What a handler gets for one execution. */
 public final class Context {
+    /**
+     * Kept back from an outgoing call's timeout, so that the call fails before the attempt does
+     * and the handler can still report why.
+     */
+    public static final Duration CALL_MARGIN = Duration.ofMillis(50);
+
     /** A step whose result is saved. It gets a key that is the same on every attempt. */
     @FunctionalInterface
     public interface SubBlock<T> {
@@ -22,10 +35,28 @@ public final class Context {
     private final Map<String, JsonNode> saved = new HashMap<>();
     private final CountDownLatch stop = new CountDownLatch(1);
     private volatile boolean lost;
+    private volatile boolean timedOut;
+    /** When the attempt times out, on {@link System#nanoTime}; only if {@link #limited}. */
+    private final long deadline;
+    private final boolean limited;
+    /** The lease is only known to be held up to this, after the last answered heartbeat. */
+    private volatile long heldUntil;
+    private HttpClient calls;
+    /** The thread running the handler, to interrupt when the attempt has to stop. */
+    private Thread runner;
 
     Context(Client client, JsonNode leased) {
+        this(client, leased, null);
+    }
+
+    Context(Client client, JsonNode leased, HttpClient calls) {
+        long received = System.nanoTime();
         this.client = client;
         this.leased = leased;
+        this.calls = calls;
+        this.limited = leased.hasNonNull("deadline_in_ms");
+        this.deadline = received + TimeUnit.MILLISECONDS.toNanos(leased.path("deadline_in_ms").asLong());
+        this.heldUntil = received + TimeUnit.MILLISECONDS.toNanos(leased.path("lease_ms").asLong());
         for (JsonNode c : leased.path("checkpoints")) {
             saved.put(c.path("name").asText(), c.path("output"));
         }
@@ -101,9 +132,85 @@ public final class Context {
         return leased.path("trace_context").asText(null);
     }
 
-    /** The task was cancelled or the lease was lost: a long handler should stop. */
+    /**
+     * The task was cancelled, the lease was lost or the attempt timed out: a long handler should
+     * stop.
+     */
     public boolean cancelled() {
-        return stop.getCount() == 0;
+        return stop.getCount() == 0 || timedOut();
+    }
+
+    /**
+     * The attempt has passed its deadline: its {@code timeout_ms}, or the end of its {@code
+     * max_duration_ms}. The worker then interrupts the handler's thread. The orchestrator records the
+     * timeout, so an exception that the handler throws from then on is not reported.
+     */
+    public boolean timedOut() {
+        return timedOut || (limited && System.nanoTime() - deadline >= 0);
+    }
+
+    /** When this attempt times out, as near as this machine's clock tells; empty without a limit. */
+    public Optional<Instant> deadline() {
+        return remaining().map(left -> Instant.now().plus(left));
+    }
+
+    /** Time left until the attempt times out, never negative; empty without a limit. */
+    public Optional<Duration> remaining() {
+        if (!limited) {
+            return Optional.empty();
+        }
+        return Optional.of(Duration.ofNanos(Math.max(deadline - System.nanoTime(), 0)));
+    }
+
+    /**
+     * The timeout to give an outgoing call that would take {@code own} on its own: never longer than
+     * the time left, less {@link #CALL_MARGIN}, so that the call ends before the attempt does.
+     *
+     * @throws NoTimeLeftException when less than the margin is left: then make no call
+     */
+    public Duration timeoutFor(Duration own) {
+        Optional<Duration> left = remaining();
+        if (left.isEmpty()) {
+            return own;
+        }
+        Duration usable = left.get().minus(CALL_MARGIN);
+        if (usable.isNegative() || usable.isZero()) {
+            throw new NoTimeLeftException(
+                    "not enough time left in the attempt for the call: " + left.get().toMillis() + " ms");
+        }
+        return own.compareTo(usable) < 0 ? own : usable;
+    }
+
+    /**
+     * Sends a request with a timeout of at most {@code timeout}, cut to the time left in the
+     * attempt (see {@link #timeoutFor}), on the worker's {@link Worker#httpClient} and never on the
+     * client that talks to the orchestrator. A timeout or a failure to connect says so, with the
+     * request's method and address.
+     */
+    public <T> HttpResponse<T> send(HttpRequest.Builder request, Duration timeout, HttpResponse.BodyHandler<T> body)
+            throws IOException, InterruptedException {
+        Duration limit = timeoutFor(timeout);
+        HttpRequest built = request.timeout(limit).build();
+        String target = built.method() + " " + built.uri();
+        try {
+            return httpClient().send(built, body);
+        } catch (HttpTimeoutException e) {
+            HttpTimeoutException out = new HttpTimeoutException(
+                    target + ": timed out after " + limit.toMillis() + " ms");
+            out.initCause(e);
+            throw out;
+        } catch (ConnectException e) {
+            ConnectException out = new ConnectException(target + ": could not connect: " + e.getMessage());
+            out.initCause(e);
+            throw out;
+        }
+    }
+
+    private synchronized HttpClient httpClient() {
+        if (calls == null) {
+            calls = HttpClient.newHttpClient();
+        }
+        return calls;
     }
 
     /** Sleeps, but wakes up when the task is cancelled. Returns {@link #cancelled()}. */
@@ -276,6 +383,44 @@ public final class Context {
     void lose() {
         lost = true;
         stop.countDown();
+    }
+
+    void timeOut() {
+        timedOut = true;
+        stop.countDown();
+    }
+
+    boolean limited() {
+        return limited;
+    }
+
+    /** Nanoseconds until the deadline; only if {@link #limited}. */
+    long nanosToDeadline() {
+        return deadline - System.nanoTime();
+    }
+
+    long heldUntil() {
+        return heldUntil;
+    }
+
+    void held(long sentAt) {
+        heldUntil = sentAt + TimeUnit.MILLISECONDS.toNanos(leaseMs());
+    }
+
+    synchronized void bind(Thread thread) {
+        runner = thread;
+    }
+
+    /** Stops interrupting the handler's thread, and clears an interrupt that is still pending. */
+    synchronized void unbind() {
+        runner = null;
+        Thread.interrupted();
+    }
+
+    synchronized void interruptHandler() {
+        if (runner != null) {
+            runner.interrupt();
+        }
     }
 
     void cancel() {

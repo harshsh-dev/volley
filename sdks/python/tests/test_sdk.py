@@ -1,5 +1,6 @@
 """Runs against a real orchestrator: ORCH_URL, and API_TOKEN if it has one."""
 
+import asyncio
 import os
 import threading
 import time
@@ -7,7 +8,7 @@ import unittest
 import uuid
 
 from lightkeel import (
-    ApiError, Client, FatalError, Signal, TaskFailed, TaskTimeout, TransportError, Worker, block, parallel, retry_policy,
+    CALL_MARGIN, ApiError, Client, Context, FatalError, Signal, TaskFailed, TaskTimeout, TransportError, Worker, block, parallel, retry_policy,
     sequence,
 )
 
@@ -475,6 +476,204 @@ class FailoverTest(unittest.TestCase):
             client.get(str(uuid.uuid4()))
         self.assertEqual(caught.exception.status, 404)
         self.assertEqual(client._current, 0)
+
+
+class _CutOff:
+    """Passes requests on to the orchestrator, but answers every heartbeat with 503: a worker
+    cut off from the orchestrator."""
+
+    def __init__(self, target):
+        import http.client
+        import http.server
+        from urllib.parse import urlsplit
+
+        upstream = urlsplit(target)
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def _forward(self):
+                body = self.rfile.read(int(self.headers.get("content-length") or 0))
+                if self.path.endswith("/heartbeat"):
+                    status, headers, answer = 503, {"content-type": "text/plain"}, b"cut off"
+                else:
+                    conn = http.client.HTTPConnection(upstream.hostname, upstream.port, timeout=60)
+                    try:
+                        conn.request(self.command, self.path, body, dict(self.headers))
+                        resp = conn.getresponse()
+                        status, headers, answer = resp.status, dict(resp.getheaders()), resp.read()
+                    finally:
+                        conn.close()
+                self.send_response(status)
+                for k, v in headers.items():
+                    if k.lower() not in ("content-length", "transfer-encoding", "connection"):
+                        self.send_header(k, v)
+                self.send_header("content-length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            do_GET = do_POST = do_PUT = _forward
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class DeadlineUnitTest(unittest.TestCase):
+    """The deadline that a lease carries, and the timeouts derived from it."""
+
+    @staticmethod
+    def _ctx(deadline_in_ms):
+        leased = {"id": "t", "queue": "q", "attempt": 1, "lease_token": 1, "lease_ms": 30_000}
+        if deadline_in_ms is not None:
+            leased["deadline_in_ms"] = deadline_in_ms
+        return Context(None, leased)
+
+    def test_without_a_limit_a_call_keeps_its_own_timeout(self):
+        ctx = self._ctx(None)
+        self.assertIsNone(ctx.deadline)
+        self.assertIsNone(ctx.remaining())
+        self.assertEqual(ctx.timeout_for(90), 90)
+        self.assertFalse(ctx.timed_out or ctx.cancelled)
+
+    def test_a_call_gets_the_shorter_of_its_timeout_and_the_time_left(self):
+        ctx = self._ctx(10_000)
+        self.assertEqual(ctx.timeout_for(1), 1)
+        self.assertGreater(ctx.timeout_for(60), 9)
+        self.assertLessEqual(ctx.timeout_for(60), 10 - CALL_MARGIN)
+        self.assertLessEqual(ctx.remaining(), 10)
+
+    def test_no_call_is_made_with_less_than_the_margin_left(self):
+        ctx = self._ctx(int(CALL_MARGIN * 1000 / 2))
+        with self.assertRaisesRegex(TimeoutError, "not enough time left"):
+            ctx.timeout_for(1)
+        time.sleep(CALL_MARGIN)
+        self.assertEqual(ctx.remaining(), 0.0, "never below 0")
+        self.assertTrue(ctx.timed_out and ctx.cancelled, "past the deadline")
+
+
+@unittest.skipUnless(os.environ.get("ORCH_URL"), "needs ORCH_URL")
+class DeadlineTest(unittest.TestCase):
+    """A worker stops its handlers at their deadline, without hearing it from the
+    orchestrator: leases of 30 s mean heartbeats only every 10 s."""
+
+    def setUp(self):
+        self.client = Client.from_env()
+        self.queue = f"py-{uuid.uuid4().hex[:12]}"
+        self.client.configure_queue(self.queue, retry_backoff_ms=10, lease_ms=30_000, max_attempts=1)
+        self.worker = Worker(self.client, self.queue, concurrency=4)
+        self.addCleanup(self.client.close)
+        self.addCleanup(self.worker.stop)
+
+    def test_the_handler_sees_the_time_left(self):
+        self.worker.on(self.queue, lambda ctx: ctx.remaining())
+        self.worker.start()
+        self.assertIsNone(self.client.run(self.queue).result)
+        left = self.client.run(self.queue, timeout_ms=5000).result
+        self.assertTrue(4.5 <= left <= 5, left)
+        left = self.client.run(self.queue, timeout_ms=5000, max_duration_ms=2000).result
+        self.assertTrue(1.5 <= left <= 2, f"the earlier limit: {left}")
+
+    def test_a_hung_async_handler_is_stopped_at_its_deadline(self):
+        ran = []
+
+        @self.worker.on(self.queue)
+        async def hang(ctx):
+            began = time.monotonic()
+            try:
+                await asyncio.sleep(60)
+            finally:
+                ran.append(time.monotonic() - began)
+
+        self.worker.start()
+        with self.assertRaises(TaskFailed) as err:
+            self.client.run(self.queue, timeout_ms=1000, timeout=10)
+        self.assertIn("timeout_ms (1000 ms)", err.exception.task.error)
+        self.assertEqual(len(ran), 1)
+        self.assertTrue(0.9 <= ran[0] < 1.5, f"stopped after {ran[0]:.3f} s; the deadline was 1 s")
+
+    def test_a_blocking_handler_is_told_at_its_deadline(self):
+        seen = []
+
+        def wait(ctx):
+            began = time.monotonic()
+            ctx.wait_cancelled(60)
+            seen.append((time.monotonic() - began, ctx.timed_out))
+            raise RuntimeError("stopped")
+
+        self.worker.on(self.queue, wait)
+        self.worker.start()
+        with self.assertRaises(TaskFailed) as err:
+            self.client.run(self.queue, timeout_ms=1000, timeout=10)
+        self.assertIn("timeout_ms (1000 ms)", err.exception.task.error, "not the handler's own error")
+        ran, timed_out = seen[0]
+        self.assertTrue(timed_out)
+        self.assertTrue(0.9 <= ran < 1.5, f"told after {ran:.3f} s")
+
+    def test_a_call_never_outlives_the_attempt(self):
+        import socket
+        import urllib.request
+
+        silent = socket.socket()
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(8)
+        self.addCleanup(silent.close)
+        url = f"http://127.0.0.1:{silent.getsockname()[1]}/pay"
+
+        ended = []
+
+        def call(ctx):
+            began = time.monotonic()
+            try:
+                urllib.request.urlopen(url, data=b"{}", timeout=ctx.timeout_for(60))
+            except OSError as err:
+                ended.append((repr(err), time.monotonic() - began))
+                raise FatalError(f"{type(err).__name__} after {time.monotonic() - began:.3f} s")
+            return "answered"
+
+        self.worker.on(self.queue, call)
+        self.worker.start()
+        with self.assertRaises(TaskFailed) as err:
+            self.client.run(self.queue, timeout_ms=1000, timeout=10)
+        message, took = ended[0]
+        self.assertRegex(message, r"timeout|timed out", "the call's own timeout")
+        self.assertTrue(0.8 <= took < 1.0, f"the call took {took:.3f} s")
+        # On a loaded machine the report can lose the race against the attempt's deadline;
+        # then the orchestrator's timeout is recorded instead, which is also correct.
+        error = err.exception.task.error
+        self.assertTrue(" after " in error or "timeout_ms (1000 ms)" in error, error)
+
+    def test_a_worker_cut_off_from_the_orchestrator_stops_its_handler(self):
+        self.client.configure_queue(self.queue, retry_backoff_ms=10, lease_ms=1000, max_attempts=1)
+        proxy = _CutOff(os.environ["ORCH_URL"].split(",")[0])
+        self.addCleanup(proxy.close)
+        cut_off = Client(proxy.url, token=os.environ.get("API_TOKEN"))
+        self.addCleanup(cut_off.close)
+        worker = Worker(cut_off, self.queue, concurrency=1)
+        self.addCleanup(worker.stop)
+        seen = []
+
+        def wait(ctx):
+            began = time.monotonic()
+            ctx.wait_cancelled(10)
+            seen.append(time.monotonic() - began)
+            raise RuntimeError("stopped")
+
+        worker.on(self.queue, wait)
+        worker.start()
+        self.client.submit(self.queue)
+        end = time.monotonic() + 5
+        while not seen and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertTrue(seen, "the handler ran on without a lease")
+        self.assertTrue(0.9 <= seen[0] < 1.6, f"stopped after {seen[0]:.3f} s; the lease is 1 s")
 
 
 class SignalOutcomeTest(unittest.TestCase):

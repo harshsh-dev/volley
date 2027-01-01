@@ -141,11 +141,42 @@ its concurrency key, forever. Time limits end that:
 - **`max_duration_ms`**: the longest all attempts together may take, counted from the first start. Then the
   execution fails for good. A retry that could only start after this time is not scheduled.
 
-The worker learns it on its next heartbeat (`409 lease_lost`). The SDKs then tell the handler to stop,
-as for a cancel (Go cancels its context; Python and Java set the context's cancel signal), and drop its
-result. A handler that ignores the signal keeps running, so its work should be safe to repeat, as for any
-retry. A result that arrives before the reaper notices the
-timeout (within 100 ms) is still accepted. Deadlines are stored with the execution and survive restarts;
+The lease tells the worker when the attempt times out: `deadline_in_ms`, the time left until the earlier of
+the two limits when the lease was granted (relative, so the worker's clock does not matter), and
+`attempt_deadline_ms` and `total_deadline_ms` for reference, in ms since the Unix epoch. The worker stops
+the handler at that moment itself, without waiting for a heartbeat:
+
+| SDK | At the deadline |
+| --- | --- |
+| Rust | The handler's future is dropped (at its next `.await`) |
+| Go | The handler's context ends, with the cause `lightkeel.ErrTimedOut` |
+| Python | `ctx.cancelled` and `ctx.timed_out` turn true; an `async` handler is cancelled |
+| Java | `ctx.cancelled()` and `ctx.timedOut()` turn true, and the handler's thread is interrupted |
+
+The worker does not report an error that the handler raises from then on; the orchestrator records the
+timeout. Code that ignores the signal keeps running, so its work should be safe to repeat, as for any
+retry. A result that arrives before the reaper notices the timeout (within 100 ms) is still accepted.
+
+**Outgoing calls** should end before the attempt does. Every SDK tells the time left and cuts a call's
+timeout to it, less a margin of 50 ms, so the handler can still report why the call failed; with less
+than the margin left it makes no call and fails at once:
+
+| | Rust | Go | Python | Java |
+| --- | --- | --- | --- | --- |
+| Time left | `ctx.remaining()` | `e.Remaining()`, `ctx.Deadline()` | `ctx.remaining()` | `ctx.remaining()` |
+| A call's timeout | `ctx.timeout_for(own)?` | `e.TimeoutFor(own)` | `ctx.timeout_for(own)` | `ctx.timeoutFor(own)` |
+| Send an HTTP request | `ctx.send(ctx.http().get(url), own)` | `e.Do(req, own)` | (pass `timeout_for` to your client) | `ctx.send(request, own, handler)` |
+
+An error from these says whether the call timed out (`POST https://…: timed out after 950 ms`) or could
+not connect. They use a client of their own, never the one that talks to the orchestrator, so the API
+token does not go to other servers. Rust code that blocks a thread (a synchronous client, heavy
+computation) belongs in `ctx.run_blocking(f)`, which runs it on a bounded pool
+(`WorkerConfig::blocking_threads`, 16 by default) so that heartbeats and deadlines go on; a thread cannot be
+stopped, so at the deadline its result is dropped.
+
+**Cut off from the orchestrator.** A lease is only known to be held up to `lease_ms` after the last
+heartbeat that was answered. After that, another worker may have the execution, so every SDK stops the
+handler, as for a lost lease, also when it cannot reach the orchestrator at all. Deadlines are stored with the execution and survive restarts;
 `lightkeel_task_timeouts_total{queue,block,kind}` counts them (`kind` is `attempt` or `total`; `block` is the queue for a task without a plan). Time spent waiting to
 start is limited by `start_deadline_ms` instead.
 

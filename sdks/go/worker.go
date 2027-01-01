@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"runtime/debug"
@@ -16,8 +17,9 @@ import (
 
 // Handler runs one execution. Its result is encoded as JSON.
 //
-// ctx is cancelled when the task is cancelled or the lease is lost. An error is retried
-// until the attempts run out, unless it is made with Fatal.
+// ctx is cancelled when the task is cancelled, when the lease is lost and, with the cause
+// ErrTimedOut, at the attempt's deadline (Execution.Deadline). An error is retried until
+// the attempts run out, unless it is made with Fatal.
 type Handler func(ctx context.Context, t *Execution) (any, error)
 
 type fatalError struct{ err error }
@@ -35,6 +37,15 @@ var ErrLeaseLost = errors.New("lease lost")
 // Execution.AwaitSignal once it waits. Return it: the worker then drops this attempt without
 // reporting, and the handler runs again when the sleep or the wait is over.
 var ErrSleeping = errors.New("sleeping")
+
+// ErrTimedOut is the cause of the handler's context at the attempt's deadline: its
+// timeout_ms, or the end of its max_duration_ms. The orchestrator records the timeout, so
+// the worker does not report an error that the handler returns then.
+var ErrTimedOut = errors.New("the attempt timed out")
+
+// CallMargin is kept back from an outgoing call's timeout, so that the call fails before
+// the attempt does and the handler can still report why.
+const CallMargin = 50 * time.Millisecond
 
 type checkpoint struct {
 	Name   string          `json:"name"`
@@ -98,9 +109,79 @@ type Execution struct {
 	ParentID    string                     `json:"parent_id"`
 	LeaseMs     int64                      `json:"lease_ms"`
 	Checkpoints []checkpoint               `json:"checkpoints"`
+	// AttemptDeadlineMs and TotalDeadlineMs tell when this attempt, and all attempts
+	// together, time out, in ms since the Unix epoch on the orchestrator's clock; 0 without
+	// timeout_ms or max_duration_ms. Use Deadline: it does not depend on this machine's clock.
+	AttemptDeadlineMs int64  `json:"attempt_deadline_ms"`
+	TotalDeadlineMs   int64  `json:"total_deadline_ms"`
+	DeadlineInMs      *int64 `json:"deadline_in_ms"`
 
 	client *Client
 	cancel context.CancelCauseFunc
+	// deadline is when the attempt times out, on this machine's clock; zero without a limit.
+	deadline time.Time
+	calls    *http.Client
+}
+
+// Deadline is when this attempt times out: the earlier of its timeout_ms and the end of its
+// max_duration_ms. ok is false without a time limit. The handler's context ends then.
+func (e *Execution) Deadline() (deadline time.Time, ok bool) {
+	return e.deadline, !e.deadline.IsZero()
+}
+
+// Remaining is the time left until Deadline, never less than 0. ok is false without a limit.
+func (e *Execution) Remaining() (left time.Duration, ok bool) {
+	if e.deadline.IsZero() {
+		return 0, false
+	}
+	return max(time.Until(e.deadline), 0), true
+}
+
+// TimeoutFor is the timeout to give an outgoing call that would take own on its own: never
+// longer than the time left, less CallMargin, so that the call ends before the attempt.
+// It fails when less than the margin is left: then make no call.
+func (e *Execution) TimeoutFor(own time.Duration) (time.Duration, error) {
+	left, ok := e.Remaining()
+	if !ok {
+		return own, nil
+	}
+	if usable := left - CallMargin; usable > 0 {
+		return min(own, usable), nil
+	}
+	return 0, fmt.Errorf("not enough time left in the attempt for the call: %d ms", left.Milliseconds())
+}
+
+// Do sends req with a timeout of at most timeout, cut to the time left in the attempt (see
+// TimeoutFor). Build req with the handler's context, so that it also ends on cancel. An
+// error says whether the call timed out or could not connect, and is retried.
+func (e *Execution) Do(req *http.Request, timeout time.Duration) (*http.Response, error) {
+	timeout, err := e.TimeoutFor(timeout)
+	if err != nil {
+		return nil, err
+	}
+	client := http.Client{Timeout: timeout}
+	if e.calls != nil {
+		client = *e.calls
+		client.Timeout = timeout
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %s: %w", req.Method, req.URL.Redacted(), callFailure(err, timeout), err)
+	}
+	return resp, nil
+}
+
+func callFailure(err error, timeout time.Duration) string {
+	var netErr net.Error
+	var opErr *net.OpError
+	switch {
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return fmt.Sprintf("timed out after %d ms", timeout.Milliseconds())
+	case errors.As(err, &opErr) && opErr.Op == "dial":
+		return "could not connect"
+	default:
+		return "failed"
+	}
 }
 
 // TaskID is the id of the task this block belongs to, or of the task itself.
@@ -317,6 +398,9 @@ type Worker struct {
 	DrainTimeout time.Duration
 	// Log is slog.Default() if nil.
 	Log *slog.Logger
+	// HTTPClient is what Execution.Do sends with, for example with TLS settings of your own.
+	// A plain client if nil; never the client that talks to the orchestrator.
+	HTTPClient *http.Client
 
 	client   *Client
 	queue    string
@@ -379,7 +463,11 @@ func (w *Worker) Run(ctx context.Context) error {
 			continue
 		}
 		backoff = 200 * time.Millisecond
+		received := time.Now()
 		for _, e := range polled.Tasks {
+			if e.DeadlineInMs != nil {
+				e.deadline = received.Add(time.Duration(*e.DeadlineInMs) * time.Millisecond)
+			}
 			slots <- struct{}{}
 			running.Add(1)
 			go func(e *Execution) {
@@ -413,7 +501,12 @@ func (w *Worker) execute(base context.Context, log *slog.Logger, e *Execution) {
 	log = log.With("activity", name, "attempt", e.Attempt, "task_id", e.TaskID())
 	ctx, cancel := context.WithCancelCause(base)
 	defer cancel(nil)
-	e.client, e.cancel = w.client, cancel
+	e.client, e.cancel, e.calls = w.client, cancel, w.HTTPClient
+	if !e.deadline.IsZero() {
+		var stop context.CancelFunc
+		ctx, stop = context.WithDeadlineCause(ctx, e.deadline, ErrTimedOut)
+		defer stop()
+	}
 
 	beats, stop := context.WithCancel(base)
 	defer stop()
@@ -426,6 +519,10 @@ func (w *Worker) execute(base context.Context, log *slog.Logger, e *Execution) {
 	}
 	if errors.Is(err, ErrLeaseLost) || errors.Is(context.Cause(ctx), ErrLeaseLost) {
 		log.Warn("lease lost; giving up this attempt")
+		return
+	}
+	if err != nil && errors.Is(context.Cause(ctx), ErrTimedOut) {
+		log.Warn("the attempt timed out; the orchestrator records it", "error", err)
 		return
 	}
 	o := outcome{Status: "success"}
@@ -458,13 +555,29 @@ func call(ctx context.Context, h Handler, name string, e *Execution) (result any
 	return h(ctx, e)
 }
 
+// heartbeats keeps the lease. The lease is only known to be held up to LeaseMs after the
+// last heartbeat that was answered: past that, another worker may have the execution, so
+// the handler is stopped with ErrLeaseLost, also when the orchestrator cannot be reached.
 func (e *Execution) heartbeats(ctx context.Context, log *slog.Logger) {
+	lease := min(time.Duration(e.LeaseMs), 86_400_000) * time.Millisecond
 	every := min(max(time.Duration(e.LeaseMs/3), 100), 3_600_000) * time.Millisecond
-	for sleep(ctx, every) {
+	heldUntil := time.Now().Add(lease)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Until(heldUntil)):
+			log.Warn("no heartbeat answered for the whole lease; stopping, as another worker may have the execution")
+			e.cancel(ErrLeaseLost)
+			return
+		case <-time.After(every):
+		}
 		var ack struct {
 			CancelRequested bool `json:"cancel_requested"`
 		}
-		err := e.post(ctx, "heartbeat", map[string]any{"lease_token": e.FencingToken}, &ack)
+		beat, stop := context.WithDeadline(ctx, heldUntil)
+		err := e.post(beat, "heartbeat", map[string]any{"lease_token": e.FencingToken}, &ack)
+		stop()
 		switch {
 		case ctx.Err() != nil:
 			return
@@ -473,7 +586,10 @@ func (e *Execution) heartbeats(ctx context.Context, log *slog.Logger) {
 			return
 		case err != nil:
 			log.Warn("heartbeat failed", "error", err)
-		case ack.CancelRequested:
+			continue
+		}
+		heldUntil = time.Now().Add(lease)
+		if ack.CancelRequested {
 			e.cancel(context.Canceled)
 		}
 	}

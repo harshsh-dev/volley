@@ -22,6 +22,10 @@ use crate::propagation;
 /// Same as `lightkeel_telemetry::HISTORY`; the SDK does not depend on that crate.
 const HISTORY: &str = "lightkeel::history";
 
+/// Time kept back from an outgoing call's timeout, so that the call fails before the attempt
+/// does and the handler can still report why.
+pub const CALL_MARGIN: Duration = Duration::from_millis(50);
+
 /// What a handler receives for one execution.
 #[derive(Debug, Clone)]
 pub struct TaskContext {
@@ -50,6 +54,12 @@ pub struct TaskContext {
     spawned: HashMap<String, u32>,
     client: Client,
     cancel: watch::Receiver<bool>,
+    /// When the attempt times out, on this worker's clock.
+    deadline: Option<tokio::time::Instant>,
+    /// Threads for [`TaskContext::run_blocking`], shared by the worker's executions.
+    blocking: Arc<Semaphore>,
+    /// For [`TaskContext::send`]: separate from the orchestrator's client.
+    calls: reqwest::Client,
 }
 
 impl TaskContext {
@@ -443,6 +453,88 @@ impl TaskContext {
         format!("{}:{sub_block}", self.id)
     }
 
+    /// When this attempt times out: the earlier of its `timeout_ms` and the end of its
+    /// `max_duration_ms`. `None` without a time limit. At this instant the worker stops the
+    /// handler (drops its future) without waiting to hear it from the orchestrator.
+    pub fn deadline(&self) -> Option<tokio::time::Instant> {
+        self.deadline
+    }
+
+    /// Time left until [`Self::deadline`]; zero once it has passed.
+    pub fn remaining(&self) -> Option<Duration> {
+        self.deadline
+            .map(|d| d.saturating_duration_since(tokio::time::Instant::now()))
+    }
+
+    /// The timeout to give an outgoing call that would take `own` on its own: never longer
+    /// than the time left, less [`CALL_MARGIN`], so the call ends before the attempt does.
+    /// Fails, without making the call, when less than the margin is left.
+    pub fn timeout_for(&self, own: Duration) -> Result<Duration, HandlerError> {
+        let Some(left) = self.remaining() else {
+            return Ok(own);
+        };
+        match left.checked_sub(CALL_MARGIN) {
+            Some(usable) if !usable.is_zero() => Ok(own.min(usable)),
+            _ => Err(HandlerError::retryable(format!(
+                "not enough time left in the attempt for the call: {} ms",
+                left.as_millis()
+            ))),
+        }
+    }
+
+    /// The HTTP client for outside calls, to build requests for [`Self::send`]:
+    /// `ctx.send(ctx.http().get(url), Duration::from_secs(10))`.
+    pub fn http(&self) -> &reqwest::Client {
+        &self.calls
+    }
+
+    /// Sends an HTTP request with a timeout of at most `timeout`, cut to the time left in
+    /// the attempt (see [`Self::timeout_for`]). A timeout, or a failure to connect or send,
+    /// comes back as a retryable error that says which.
+    pub async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+        timeout: Duration,
+    ) -> Result<reqwest::Response, HandlerError> {
+        let timeout = self.timeout_for(timeout)?;
+        let request = request
+            .timeout(timeout)
+            .build()
+            .map_err(|e| HandlerError::fatal(format!("invalid request: {e}")))?;
+        let target = format!("{} {}", request.method(), request.url());
+        self.calls
+            .execute(request)
+            .await
+            .map_err(|e| HandlerError::retryable(call_failure(&target, timeout, &e)))
+    }
+
+    /// Runs blocking code (a synchronous client, heavy computation) on the worker's pool of
+    /// blocking threads, of at most [`WorkerConfig::blocking_threads`], instead of the async
+    /// runtime, where it would stop heartbeats and deadlines.
+    ///
+    /// A thread cannot be stopped: at the deadline the handler stops waiting and its result
+    /// is dropped, but `f` runs on until it returns, holding its thread.
+    pub async fn run_blocking<T, F>(&self, f: F) -> Result<T, HandlerError>
+    where
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        if self.blocking.available_permits() == 0 {
+            tracing::warn!("all blocking threads are busy; waiting for one");
+        }
+        let permit = Arc::clone(&self.blocking)
+            .acquire_owned()
+            .await
+            .map_err(|_| HandlerError::retryable("the worker is stopping"))?;
+        tokio::task::spawn_blocking(move || {
+            let out = f();
+            drop(permit);
+            out
+        })
+        .await
+        .map_err(|e| HandlerError::retryable(format!("blocking code panicked: {e}")))
+    }
+
     /// True once the task's cancellation was requested. Handlers should stop early when possible.
     pub fn is_cancelled(&self) -> bool {
         *self.cancel.borrow()
@@ -508,6 +600,17 @@ impl HandlerError {
     }
 }
 
+fn call_failure(target: &str, timeout: Duration, e: &reqwest::Error) -> String {
+    let what = if e.is_timeout() {
+        format!("timed out after {} ms", timeout.as_millis())
+    } else if e.is_connect() {
+        "could not connect".to_owned()
+    } else {
+        "failed".to_owned()
+    };
+    format!("{target}: {what}: {e}")
+}
+
 /// Task logic. Implemented by the integrating service.
 pub trait Handler: Send + Sync + 'static {
     fn handle(&self, ctx: TaskContext) -> impl Future<Output = Result<Value, HandlerError>> + Send;
@@ -527,6 +630,11 @@ pub struct WorkerConfig {
     pub poll_wait: Duration,
     /// How long to wait for in-flight executions on shutdown.
     pub drain_timeout: Duration,
+    /// Most threads running [`TaskContext::run_blocking`] code at once.
+    pub blocking_threads: usize,
+    /// The client [`TaskContext::send`] uses, for example with TLS settings of your own.
+    /// By default a plain `reqwest::Client`, never the orchestrator's client.
+    pub http_client: Option<reqwest::Client>,
 }
 
 impl WorkerConfig {
@@ -538,6 +646,8 @@ impl WorkerConfig {
             max_batch: 64,
             poll_wait: Duration::from_secs(20),
             drain_timeout: Duration::from_secs(30),
+            blocking_threads: 16,
+            http_client: None,
         }
     }
 }
@@ -562,6 +672,8 @@ impl Worker {
         let slots = Arc::new(Semaphore::new(concurrency));
         let mut backoff = Duration::from_millis(200);
         let worker_id: Arc<str> = self.config.worker_id.as_str().into();
+        let blocking = Arc::new(Semaphore::new(self.config.blocking_threads.max(1)));
+        let calls = self.config.http_client.clone().unwrap_or_default();
         tokio::pin!(shutdown);
         tracing::info!(queue = %self.config.queue, worker = %self.config.worker_id, concurrency, "worker started");
 
@@ -605,8 +717,10 @@ impl Worker {
                 let client = self.client.clone();
                 let handler = Arc::clone(&handler);
                 let worker_id = Arc::clone(&worker_id);
+                let blocking = Arc::clone(&blocking);
+                let calls = calls.clone();
                 tokio::spawn(async move {
-                    execute(client, handler, task, worker_id).await;
+                    execute(client, handler, task, worker_id, blocking, calls).await;
                     drop(permit);
                 });
             }
@@ -631,7 +745,10 @@ async fn execute<H: Handler>(
     handler: Arc<H>,
     task: LeasedTask,
     worker_id: Arc<str>,
+    blocking: Arc<Semaphore>,
+    calls: reqwest::Client,
 ) {
+    let granted = tokio::time::Instant::now();
     let span = tracing::info_span!(
         "task.execute",
         otel.name = match &task.block {
@@ -688,18 +805,60 @@ async fn execute<H: Handler>(
             spawned: HashMap::new(),
             client: client.clone(),
             cancel: cancel_rx,
+            deadline: task
+                .deadline_in_ms
+                .map(|ms| granted + Duration::from_millis(ms)),
+            blocking,
+            calls,
         };
-        let every = Duration::from_millis(task.lease_ms / 3).max(Duration::from_millis(100));
+        let deadline = ctx.deadline;
+        let lease = Duration::from_millis(task.lease_ms);
+        let every = (lease / 3).max(Duration::from_millis(100));
         let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
-        let work = handler.handle(ctx);
-        tokio::pin!(work);
+        // Its own task, so that code which blocks a thread cannot also stop heartbeats and
+        // deadlines; aborted (at its next `.await`) when the attempt has to stop.
+        let handler_task = {
+            let handler = Arc::clone(&handler);
+            AbortOnDrop(tokio::spawn(
+                async move { handler.handle(ctx).await }.in_current_span(),
+            ))
+        };
+        let mut work = handler_task;
+        // The lease is only known to be held up to `lease` after the last acknowledged
+        // heartbeat; past that, another worker may have the execution.
+        let mut held_until = granted + lease;
 
         let result = loop {
             tokio::select! {
-                r = &mut work => break Some(r),
+                r = &mut work.0 => break Some(r.unwrap_or_else(|e| Err(HandlerError::retryable(
+                    if e.is_panic() { format!("handler panicked: {e}") } else { format!("handler stopped: {e}") },
+                )))),
+                () = sleep_until_some(deadline) => {
+                    tracing::warn!(
+                        target: HISTORY,
+                        status = "timed_out",
+                        worker = &*worker_id,
+                        duration_ms = granted.elapsed().as_millis() as u64,
+                        "attempt stopped at its deadline"
+                    );
+                    tracing::Span::current().record("otel.status_code", "ERROR");
+                    tracing::Span::current().record("task.outcome", "timed_out");
+                    break None;
+                }
+                () = tokio::time::sleep_until(held_until) => {
+                    tracing::warn!(
+                        lease_ms = task.lease_ms,
+                        "no heartbeat acknowledged for the whole lease; stopping, as another worker may have the execution"
+                    );
+                    break None;
+                }
                 _ = heartbeat.tick() => match client.heartbeat(task.id, task.lease_token).await {
-                    Ok(true) => { let _ = cancel_tx.send(true); }
-                    Ok(false) => {}
+                    Ok(cancel) => {
+                        held_until = tokio::time::Instant::now() + lease;
+                        if cancel {
+                            let _ = cancel_tx.send(true);
+                        }
+                    }
                     Err(err) if err.is_lease_lost() => {
                         tracing::warn!("lease lost; abandoning execution");
                         break None;
@@ -708,6 +867,7 @@ async fn execute<H: Handler>(
                 },
             }
         };
+        drop(work);
         let Some(result) = result else { return };
 
         let span = tracing::Span::current();
@@ -784,6 +944,23 @@ async fn execute<H: Handler>(
     .await;
 }
 
+/// Aborts the handler's task when dropped: when the attempt stops early, and when the
+/// execution itself is dropped (the worker shuts down).
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn sleep_until_some(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Reports an outcome. Finished work must not be lost to a brief outage, so this retries
 /// for as long as the lease can still be held. If the orchestrator refuses the outcome
 /// itself, the execution is reported as failed instead of running again to the same end.
@@ -831,5 +1008,142 @@ async fn report(client: &Client, task: &LeasedTask, mut outcome: Outcome) {
                 retried = true;
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn ctx(deadline_in: Option<Duration>, blocking_threads: usize) -> TaskContext {
+        let (_tx, cancel) = watch::channel(false);
+        TaskContext {
+            id: TaskId::new_v4(),
+            queue: "q".into(),
+            attempt: 1,
+            payload: Value::Null,
+            parent_id: None,
+            block: None,
+            task_payload: Value::Null,
+            results: Map::new(),
+            failure: None,
+            fencing_token: 1,
+            checkpoints: HashMap::new(),
+            spawned: HashMap::new(),
+            client: Client::new("http://127.0.0.1:1").unwrap(),
+            cancel,
+            deadline: deadline_in.map(|d| tokio::time::Instant::now() + d),
+            blocking: Arc::new(Semaphore::new(blocking_threads)),
+            calls: reqwest::Client::new(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn without_a_deadline_a_call_keeps_its_own_timeout() {
+        let c = ctx(None, 1);
+        assert_eq!((c.deadline(), c.remaining()), (None, None));
+        assert_eq!(
+            c.timeout_for(Duration::from_secs(90)).unwrap(),
+            Duration::from_secs(90)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_gets_the_shorter_of_its_timeout_and_the_time_left() {
+        let c = ctx(Some(Duration::from_secs(10)), 1);
+        assert_eq!(
+            c.timeout_for(Duration::from_secs(1)).unwrap(),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            c.timeout_for(Duration::from_secs(60)).unwrap(),
+            Duration::from_secs(10) - CALL_MARGIN
+        );
+        tokio::time::advance(Duration::from_secs(4)).await;
+        assert_eq!(c.remaining(), Some(Duration::from_secs(6)));
+        assert_eq!(
+            c.timeout_for(Duration::from_secs(60)).unwrap(),
+            Duration::from_secs(6) - CALL_MARGIN
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_call_is_made_with_less_than_the_margin_left() {
+        let c = ctx(Some(CALL_MARGIN + Duration::from_millis(1)), 1);
+        assert_eq!(
+            c.timeout_for(Duration::from_secs(1)).unwrap(),
+            Duration::from_millis(1)
+        );
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let err = c.timeout_for(Duration::from_secs(1)).unwrap_err();
+        assert!(
+            err.retryable && err.message.contains("not enough time left"),
+            "{err:?}"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(c.remaining(), Some(Duration::ZERO), "never negative");
+        assert!(c.timeout_for(Duration::from_secs(1)).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_that_cannot_be_made_in_time_is_not_sent() {
+        let c = ctx(Some(Duration::from_millis(10)), 1);
+        let err = c
+            .send(
+                c.http().get("http://127.0.0.1:1/never"),
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("not enough time left"), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_says_so_and_can_be_retried() {
+        let c = ctx(Some(Duration::from_secs(5)), 1);
+        let err = c
+            .send(c.http().get("http://127.0.0.1:1/x"), Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(err.retryable, "{err:?}");
+        assert!(
+            err.message
+                .starts_with("GET http://127.0.0.1:1/x: could not connect"),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn blocking_code_runs_on_a_bounded_pool() {
+        let c = Arc::new(ctx(None, 1));
+        let started = std::time::Instant::now();
+        let nap = || {
+            std::thread::sleep(Duration::from_millis(150));
+            7
+        };
+        let (a, b) = tokio::join!(c.run_blocking(nap), c.run_blocking(nap));
+        assert_eq!((a.unwrap(), b.unwrap()), (7, 7));
+        assert!(
+            started.elapsed() >= Duration::from_millis(300),
+            "one thread: one after the other, took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            c.blocking.available_permits(),
+            1,
+            "the thread is given back"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_panic_in_blocking_code_is_a_retryable_error() {
+        let c = ctx(None, 1);
+        let err = c
+            .run_blocking(|| -> u8 { panic!("boom") })
+            .await
+            .unwrap_err();
+        assert!(err.retryable && err.message.contains("panicked"), "{err:?}");
+        assert_eq!(c.blocking.available_permits(), 1);
     }
 }
