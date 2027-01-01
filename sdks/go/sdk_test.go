@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+var queues atomic.Int64
+
 // setup runs against a real orchestrator: ORCH_URL, and API_TOKEN if it has one.
 func setup(t *testing.T) (context.Context, *Client, *Worker) {
 	if os.Getenv("ORCH_URL") == "" {
@@ -22,7 +24,9 @@ func setup(t *testing.T) (context.Context, *Client, *Worker) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 	client := ClientFromEnv()
-	queue := fmt.Sprintf("go-%d", time.Now().UnixNano())
+	// The counter keeps names apart where the clock is coarse: parallel tests that
+	// shared a queue would run each other's tasks.
+	queue := fmt.Sprintf("go-%d-%d", time.Now().UnixNano(), queues.Add(1))
 	config := QueueConfig{RetryBackoffMs: 10, LeaseMs: 1000, MaxAttempts: 3}
 	if err := client.ConfigureQueue(ctx, queue, config); err != nil {
 		t.Fatal(err)

@@ -309,6 +309,7 @@ class SdkTest {
     void aSignalWakesAWaitingHandler() throws Exception {
         AtomicInteger runs = new AtomicInteger();
         List<String> charges = new CopyOnWriteArrayList<>();
+        CountDownLatch repeated = new CountDownLatch(1); // holds the task open until the repeat is sent
         worker.on(queue, ctx -> {
             runs.incrementAndGet();
             ctx.subBlock("charge", String.class, key -> {
@@ -316,6 +317,7 @@ class SdkTest {
                 return "ok";
             });
             Signal got = ctx.awaitSignal("approval", "approve", Duration.ofSeconds(30)).orElseThrow();
+            repeated.await(5, TimeUnit.SECONDS);
             return List.of(got.payload(Map.class).get("by"), got.id(), got.name(), got.sentAtMs() > 0);
         }).start();
         Task task = client.submit(queue, null);
@@ -328,6 +330,7 @@ class SdkTest {
         assertEquals("sleeping", task.state());
         assertTrue(client.signal(task.id(), "s-1", "approve", Map.of("by", "ana")));
         assertFalse(client.signal(task.id(), "s-1", "approve", Map.of("by", "bo")), "a repeat is dropped");
+        repeated.countDown();
         Task done = waitFor(task.id());
         assertEquals("succeeded", done.state());
         assertEquals(List.of("ana", "s-1", "approve", true), done.result(List.class));
