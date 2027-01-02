@@ -28,6 +28,8 @@ HTTP and JSON, version 1.
 | `POST /v1/tasks/{id}/effects` | Record a call to an outside system before it is made (`lease_token`, `resource`, `key`); says whether to make it. See [side effects](EFFECTS.md) |
 | `POST /v1/tasks/{id}/effects/sending` | The call's request is about to go out; answers after commit |
 | `POST /v1/tasks/{id}/effects/outcome` | What came of the call: `confirmed`, `rejected` or `not_sent`, with an `outcome` to save |
+| `POST /v1/tasks/{id}/effects/await` | The call's outcome is unknown: wait, holding no worker, until a verifier or `reconcile` decides it; answers after commit |
+| `POST /v1/tasks/{id}/reconcile` | Decide the unknown outcome a task waits for (`outcome`: `confirmed` or `rejected`, `value`, `reason`, `actor`); recorded in the audit log |
 | `GET /v1/effects` | The side-effect ledger (`resource`, `state`, `limit`, `after_resource`, `after_key`) |
 | `GET /v1/effects/{resource}/{key}` | One entry of the ledger |
 | `POST /v1/tasks/{id}/checkpoint` | Save a completed sub-block (`lease_token`, `name`, `output`); answers after commit |

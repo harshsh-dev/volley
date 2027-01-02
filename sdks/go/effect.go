@@ -65,6 +65,33 @@ type EffectRecord struct {
 	DecidedAtMs int64           `json:"decided_at_ms"`
 	Outcome     json.RawMessage `json:"outcome"`
 	ExpiresAtMs int64           `json:"expires_at_ms"`
+	// VerifyTaskID is the verifier's task that looks the outcome up, while one runs.
+	VerifyTaskID string `json:"verify_task_id"`
+	// NeedsReconciliation: the outcome is unknown and no verifier will find it.
+	NeedsReconciliation bool `json:"needs_reconciliation"`
+}
+
+// Verifies makes a queue the verifier of a resource's calls whose outcome is unknown (see
+// QueueConfig.Verifies). Each such call becomes a task of the queue, with the payload
+// {"resource", "key", "task_id", "sending_at_ms"}. Its handler answers
+// {"state": "confirmed", "outcome": ...}, {"state": "rejected"} (it did not take effect: it
+// is sent again) or {"state": "unknown"} (look again after a backoff).
+type Verifies struct {
+	Resource string `json:"resource"`
+	// FirstBackoffMs is the wait before the second look (default 1 min); each after is 5
+	// times longer, up to MaxBackoffMs (default 2 h).
+	FirstBackoffMs int64 `json:"first_backoff_ms,omitempty"`
+	MaxBackoffMs   int64 `json:"max_backoff_ms,omitempty"`
+	// MaxAttempts (default 10) and VerifyWithinMs (default 1 day) bound it: then the call
+	// needs reconciliation.
+	MaxAttempts    int   `json:"max_attempts,omitempty"`
+	VerifyWithinMs int64 `json:"verify_within_ms,omitempty"`
+}
+
+// EffectWait is the call whose unknown outcome a task waits for.
+type EffectWait struct {
+	Resource string `json:"resource"`
+	Key      string `json:"key"`
 }
 
 // Effect reads one entry of the side-effect ledger; nil if there is none.
@@ -177,7 +204,7 @@ func (e *Execution) Effect(ctx context.Context, resource, key string, f func(ctx
 		case EffectConfirmed, EffectRejected:
 			return &EffectResult{State: begun.State, Value: begun.Outcome}, nil
 		default:
-			return nil, unknownEffect(resource, key, "sent by task "+begun.TaskID+" with no known outcome")
+			return e.waitForOutcome(ctx, resource, key, "sent by task "+begun.TaskID+" with no known outcome")
 		}
 	}
 	call := &EffectCall{e: e, resource: resource, key: key}
@@ -191,7 +218,7 @@ func (e *Execution) Effect(ctx context.Context, resource, key string, f func(ctx
 			return nil, ferr
 		}
 		if !call.notSent.Load() {
-			return nil, unknownEffect(resource, key, ferr.Error())
+			return e.waitForOutcome(ctx, resource, key, ferr.Error())
 		}
 		decided = NotSent()
 	}
@@ -238,6 +265,70 @@ func (e *Execution) recordEffect(ctx context.Context, resource, key string, stat
 		sleep(ctx, backoff)
 		backoff *= 2
 	}
+}
+
+// waitForOutcome: the outcome of the call is unknown. The execution waits until it is
+// known, holding no worker: the resource's verifier looks it up, or, with none, someone
+// decides it with Client.Reconcile. Then the handler runs again from the start, without
+// using up an attempt. Returns ErrSleeping while it waits.
+func (e *Execution) waitForOutcome(ctx context.Context, resource, key, why string) (*EffectResult, error) {
+	var ack struct {
+		State               EffectState     `json:"state"`
+		Outcome             json.RawMessage `json:"outcome"`
+		Waiting             bool            `json:"waiting"`
+		NeedsReconciliation bool            `json:"needs_reconciliation"`
+	}
+	// The handler's context may have ended (a deadline): the wait is still recorded.
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	err := e.post(wctx, "effects/await", map[string]any{
+		"lease_token": e.FencingToken, "resource": resource, "key": key,
+	}, &ack)
+	switch {
+	case leaseLost(err):
+		return nil, ErrLeaseLost
+	case rejected(err):
+		return nil, unknownEffect(resource, key, why+"; "+err.Error())
+	case err != nil:
+		// The next attempt finds it unknown, and waits.
+		return nil, fmt.Errorf("effect %s/%s: %w", resource, key, err)
+	case ack.Waiting:
+		if ack.NeedsReconciliation {
+			slog.Warn("the outcome of a call is unknown: the task waits for reconcile", "resource", resource, "key", key, "why", why)
+		}
+		e.cancel(ErrSleeping)
+		return nil, ErrSleeping
+	}
+	switch ack.State {
+	case EffectConfirmed, EffectRejected:
+		return &EffectResult{State: ack.State, Value: ack.Outcome}, nil
+	case EffectNotSent:
+		return nil, fmt.Errorf("effect %s/%s did not take effect; the next attempt sends it", resource, key)
+	}
+	return nil, unknownEffect(resource, key, why)
+}
+
+// ReconcileRequest decides the unknown outcome of the call a task waits for.
+type ReconcileRequest struct {
+	// Outcome is "confirmed" (it took effect) or "rejected" (it did not: the call is made
+	// again, under the same key).
+	Outcome string `json:"outcome"`
+	// Value is saved with a confirmation and returned to the handler.
+	Value any `json:"value,omitempty"`
+	// Actor and Reason go to the audit log. Actor is required.
+	Actor  string `json:"actor"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// Reconcile decides the unknown outcome of the call that task id waits for, and wakes every
+// execution that waits for it. A task waiting for no call gets an APIError (effect_conflict).
+func (c *Client) Reconcile(ctx context.Context, id string, r ReconcileRequest) (*Task, error) {
+	var t Task
+	path := "/v1/tasks/" + url.PathEscape(id) + "/reconcile"
+	if err := c.call(ctx, http.MethodPost, path, "", r, &t); err != nil {
+		return nil, err
+	}
+	return &t, nil
 }
 
 func unknownEffect(resource, key, why string) error {

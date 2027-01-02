@@ -1195,3 +1195,115 @@ async fn the_side_effect_ledger_round_trip() {
             .unwrap();
     assert_eq!(left, [("sent".to_owned(), "sent_unknown".to_owned())]);
 }
+
+#[tokio::test]
+async fn waits_for_unknown_outcomes_and_their_verification_survive_a_restart() {
+    use lightkeel_core::{ReconcileRequest, TaskState, Verdict, Verifies};
+    let Some(store) = fresh_store().await else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return;
+    };
+    let now = Instant::now();
+    let mut s = Scheduler::new(QueueConfig::default(), Duration::from_secs(60));
+    s.configure_queue(
+        "verify",
+        QueueConfig {
+            verifies: Some(Verifies {
+                resource: "bank".into(),
+                ..Verifies::default()
+            }),
+            ..QueueConfig::default()
+        },
+    )
+    .unwrap();
+    let verified = s.submit(req(None), now).unwrap().0.id;
+    let reconciled = s.submit(req(None), now).unwrap().0.id;
+    for (id, resource) in [(verified, "bank"), (reconciled, "mail")] {
+        let lease = s.poll("q", 1, now).pop().unwrap();
+        assert_eq!(lease.id, id);
+        let t = lease.lease_token;
+        s.effect_begin(id, t, resource, "k", now).unwrap();
+        s.effect_sending(id, t, resource, "k", now).unwrap();
+        assert!(s.effect_await(id, t, resource, "k", now).unwrap().waiting);
+    }
+    store.apply(&coalesce(s.drain_changes())).await.unwrap();
+
+    let snap = store.load().await.unwrap();
+    let bank = snap.effects.iter().find(|e| e.resource == "bank").unwrap();
+    let verifier = bank.verify_task_id.unwrap();
+    assert!(!bank.needs_reconciliation);
+    assert!(
+        snap.effects
+            .iter()
+            .any(|e| e.resource == "mail" && e.needs_reconciliation)
+    );
+    let mut r = Scheduler::restore(
+        QueueConfig::default(),
+        Duration::from_secs(60),
+        snap.queues,
+        snap.tasks,
+        snap.graphs,
+        now,
+    )
+    .unwrap();
+    for e in snap.effects {
+        r.restore_effect(e);
+    }
+    r.resume_effect_waits(now);
+    assert_eq!(r.get(verified).unwrap().state, TaskState::Sleeping);
+    assert_eq!(
+        r.get(verified).unwrap().awaiting_effect.unwrap().resource,
+        "bank"
+    );
+    assert_eq!(
+        r.get(reconciled).unwrap().state,
+        TaskState::NeedsReconciliation
+    );
+
+    // The verification goes on after the restart; its answer wakes the task.
+    let v = r.poll("verify", 1, now).pop().unwrap();
+    assert_eq!(v.id, verifier);
+    r.complete(
+        v.id,
+        v.lease_token,
+        lightkeel_core::Outcome::Success {
+            result: json!({"state": "confirmed"}),
+        },
+        now,
+    )
+    .unwrap();
+    assert_eq!(r.get(verified).unwrap().state, TaskState::Queued);
+    // The reconciliation is recorded in the audit log.
+    r.reconcile(
+        reconciled,
+        ReconcileRequest {
+            outcome: Verdict::Confirmed,
+            value: None,
+            reason: Some("sent, says the mail log".into()),
+        },
+        "ana",
+        now,
+    )
+    .unwrap();
+    store.apply(&coalesce(r.drain_changes())).await.unwrap();
+    let audit = store
+        .audit_log(lightkeel_store::AuditQuery {
+            queue: Some("q".into()),
+            before: None,
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    assert_eq!(audit.len(), 1);
+    assert_eq!(
+        audit[0].entry.action,
+        lightkeel_core::QueueAction::Reconcile
+    );
+    let snap = store.load().await.unwrap();
+    assert!(
+        snap.effects
+            .iter()
+            .all(|e| e.state == lightkeel_core::EffectState::Confirmed)
+    );
+    assert!(snap.tasks.iter().all(|t| t.awaiting_effect.is_none()));
+}

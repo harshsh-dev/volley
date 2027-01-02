@@ -120,8 +120,14 @@ impl TaskContext {
     /// - An error before `sending()` leaves the call `not_sent`: the attempt's retry calls
     ///   again.
     /// - After `sending()`, an error, a timeout, a cancel or a crash leaves the outcome
-    ///   unknown, and it is never called again by itself: this returns a fatal error then,
-    ///   and in every later attempt or task for the same occurrence.
+    ///   unknown, and it is never called again by itself. The execution then waits, holding
+    ///   no worker, until the outcome is known: the resource's verifier looks it up (see
+    ///   `QueueConfig::verifies`), or, with none, a person or a system decides it with
+    ///   [`Client::reconcile`](crate::Client::reconcile). This returns an error that ends the
+    ///   attempt, like [`TaskContext::sleep`]: let it pass. Every later attempt or task for
+    ///   the same occurrence waits the same way.
+    /// - Once known, the handler runs again from the start, without using up an attempt:
+    ///   confirmed, it gets the saved result; not taken effect, `f` is run again.
     /// - Once confirmed or rejected, `f` is not run again: later attempts and tasks get the
     ///   saved result.
     ///
@@ -158,11 +164,10 @@ impl TaskContext {
             return match begun.state {
                 EffectState::Confirmed => Ok(EffectResult::Confirmed(saved)),
                 EffectState::Rejected => Ok(EffectResult::Rejected(saved)),
-                EffectState::SentUnknown | EffectState::NotSent => Err(unknown(
-                    resource,
-                    key,
-                    &format!("sent by task {} with no known outcome", begun.task_id),
-                )),
+                EffectState::SentUnknown | EffectState::NotSent => {
+                    let why = format!("sent by task {} with no known outcome", begun.task_id);
+                    self.wait_for_outcome(resource, key, &why).await
+                }
             };
         }
         let call = EffectCall {
@@ -198,8 +203,51 @@ impl TaskContext {
                 "effect {resource}/{key} was not sent; the next attempt sends it"
             ))),
             (Err(e), _) if e.lease_is_lost() => Err(e),
-            (Err(e), None) if sent => Err(unknown(resource, key, &e.message)),
+            (Err(e), None) if sent => self.wait_for_outcome(resource, key, &e.message).await,
             (Err(e), _) => Err(e),
+        }
+    }
+
+    /// The outcome of the call is unknown: waits until it is known, holding no worker.
+    async fn wait_for_outcome(
+        &self,
+        resource: &str,
+        key: &str,
+        why: &str,
+    ) -> Result<EffectResult, HandlerError> {
+        let ack = self
+            .client
+            .effect_await(self.id, self.fencing_token, resource, key)
+            .await
+            .map_err(|err| {
+                if err.is_lease_lost() {
+                    HandlerError::lease_lost()
+                } else if err.is_rejected() {
+                    unknown(resource, key, &format!("{why}; {err}"))
+                } else {
+                    // The next attempt finds it unknown, and waits.
+                    HandlerError::retryable(format!("effect {resource}/{key}: {err}"))
+                }
+            })?;
+        if ack.waiting {
+            if ack.needs_reconciliation {
+                tracing::warn!(
+                    resource,
+                    key,
+                    why,
+                    "the outcome of a call is unknown: the task waits for reconcile"
+                );
+            }
+            return Err(HandlerError::sleeping());
+        }
+        let saved = ack.outcome.unwrap_or(Value::Null);
+        match ack.state {
+            EffectState::Confirmed => Ok(EffectResult::Confirmed(saved)),
+            EffectState::Rejected => Ok(EffectResult::Rejected(saved)),
+            EffectState::NotSent => Err(HandlerError::retryable(format!(
+                "effect {resource}/{key} did not take effect; the next attempt sends it"
+            ))),
+            EffectState::SentUnknown => Err(unknown(resource, key, why)),
         }
     }
 

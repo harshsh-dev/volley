@@ -91,7 +91,7 @@ def run_effect(ctx: Any, resource: str, key: str, fn: Callable[[EffectCall], Dec
     if not begun["call"]:
         if begun["state"] in (CONFIRMED, REJECTED):
             return EffectResult(begun["state"], begun.get("outcome"))
-        raise _unknown(resource, key, f"sent by task {begun['task_id']} with no known outcome")
+        return _wait_for_outcome(ctx, resource, key, f"sent by task {begun['task_id']} with no known outcome")
     call = EffectCall(ctx, resource, key)
     try:
         decided = fn(call)
@@ -101,7 +101,7 @@ def run_effect(ctx: Any, resource: str, key: str, fn: Callable[[EffectCall], Dec
         if not call._sent:
             raise
         if not call._not_sent:
-            raise _unknown(resource, key, repr(err)) from err
+            return _wait_for_outcome(ctx, resource, key, repr(err))
         _record(ctx, resource, key, NOT_SENT, None)
         raise
     if isinstance(decided, NotSent):
@@ -116,6 +116,33 @@ def run_effect(ctx: Any, resource: str, key: str, fn: Callable[[EffectCall], Dec
         raise FatalError("the function gave no outcome: return Confirmed, Rejected or NotSent")
     _record(ctx, resource, key, state, decided.value)
     return EffectResult(state, decided.value)
+
+
+def _wait_for_outcome(ctx: Any, resource: str, key: str, why: str) -> EffectResult:
+    """The outcome of the call is unknown: the execution waits until it is known, holding no
+    worker. The resource's verifier looks it up, or, with none, someone decides it with
+    :meth:`Client.reconcile`. Then the handler runs again from the start, without using up an
+    attempt. Raises :class:`Sleeping` while it waits."""
+    from .worker import LeaseLost, Sleeping
+
+    try:
+        ack = ctx._post("effects/await", resource=resource, key=key)
+    except ApiError as err:
+        if err.lease_lost:
+            raise LeaseLost() from err
+        if err.rejected:
+            raise _unknown(resource, key, f"{why}; {err}") from err
+        raise
+    if ack.get("waiting"):
+        if ack.get("needs_reconciliation"):
+            log.warning("the outcome of %s/%s is unknown (%s): the task waits for reconcile", resource, key, why)
+        ctx._lose()
+        raise Sleeping()
+    if ack["state"] in (CONFIRMED, REJECTED):
+        return EffectResult(ack["state"], ack.get("outcome"))
+    if ack["state"] == NOT_SENT:
+        raise RuntimeError(f"effect {resource}/{key} did not take effect; the next attempt sends it")
+    raise _unknown(resource, key, why)
 
 
 def _record(ctx: Any, resource: str, key: str, state: str, value: Optional[Any]) -> None:

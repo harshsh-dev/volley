@@ -21,9 +21,9 @@ use uuid::Uuid;
 
 use crate::error::Error;
 use crate::model::{
-    AuditEntry, BlockView, Change, Checkpoint, ChildGroup, DeadLetter, EffectiveRetry, FailedBlock,
-    Failure, GraphRecord, KeyRecord, Labels, LeasedTask, MAX_IDEMPOTENCY_TTL_MS, Outcome,
-    PageRequest, PagedCount, QueueAction, QueueConfig, QueueStats, RetryPolicy, SleepAck,
+    AuditEntry, BlockView, Change, Checkpoint, ChildGroup, DeadLetter, EffectWait, EffectiveRetry,
+    FailedBlock, Failure, GraphRecord, KeyRecord, Labels, LeasedTask, MAX_IDEMPOTENCY_TTL_MS,
+    Outcome, PageRequest, PagedCount, QueueAction, QueueConfig, QueueStats, RetryPolicy, SleepAck,
     SpawnedBy, Stopping, Stored, SubmitRequest, TaskId, TaskRecord, TaskState, TaskSummary,
     TaskView, Timeouts,
 };
@@ -35,6 +35,7 @@ use crate::signal::{Inbox, SignalWait, TaskSignals};
 use crate::validate;
 
 mod fanout;
+mod reconcile;
 mod signals;
 use fanout::child_id;
 pub use fanout::child_id_of;
@@ -119,6 +120,20 @@ pub enum Event {
     Effect {
         resource: String,
         state: crate::effect::EffectState,
+    },
+    /// An execution waits for the unknown outcome of a call to `resource`: for its verifier,
+    /// or, if `needs_reconciliation`, for a decision.
+    AwaitingEffect {
+        run: RunRef,
+        queue: String,
+        resource: String,
+        needs_reconciliation: bool,
+    },
+    /// Someone decided the unknown outcome of a call with `reconcile`.
+    Reconciled {
+        queue: String,
+        resource: String,
+        outcome: crate::effect::Verdict,
     },
     /// An attempt that timed out has stopped, so its retry may start: its worker said so
     /// (`confirmed`), or `lease_ms` passed after its last heartbeat. `waited` is how long the
@@ -269,6 +284,9 @@ struct Task {
     children: Vec<ChildGroup>,
     /// Its inbox and what it waits for; boxed because most tasks have neither.
     signals: Option<Box<TaskSignals>>,
+    /// The call whose unknown outcome it waits for, while it sleeps for a verifier or needs
+    /// reconciliation.
+    awaiting_effect: Option<Box<EffectWait>>,
     /// Its submitter's labels; boxed because most tasks have none.
     labels: Option<Box<Labels>>,
     /// See `Task::compact`.
@@ -410,6 +428,7 @@ impl Task {
                 .map(|s| s.inbox.pending.clone())
                 .unwrap_or_default(),
             awaiting_signal: self.awaiting_signal().map(|w| w.signal.clone()),
+            awaiting_effect: self.awaiting_effect.as_deref().cloned(),
             labels: self.labels.as_deref().cloned().unwrap_or_default(),
         }
     }
@@ -477,6 +496,7 @@ impl Task {
             signals: self.signals.as_deref().cloned(),
             labels: self.labels.as_deref().cloned().unwrap_or_default(),
             stopping: self.stopping.map(|w| w.record(clock)),
+            awaiting_effect: self.awaiting_effect.as_deref().cloned(),
         }
     }
 
@@ -521,6 +541,7 @@ impl Task {
             spawned_by: r.spawned_by.map(Box::new),
             children: r.children,
             signals: r.signals.filter(|s| !s.is_empty()).map(Box::new),
+            awaiting_effect: r.awaiting_effect.map(Box::new),
             labels: boxed_labels(r.labels),
             compacted: false,
         }
@@ -564,6 +585,8 @@ struct QueueState {
     retry_wait: usize,
     /// Executions and multi-block tasks waiting for a timer.
     sleeping: usize,
+    /// Executions waiting for a decision on an unknown outcome.
+    needs_reconciliation: usize,
     /// Tasks and multi-block tasks submitted to this queue that are in memory and have not
     /// started: the hot window that paging keeps bounded.
     resident: HashSet<TaskId>,
@@ -628,6 +651,7 @@ impl QueueState {
             running: 0,
             retry_wait: 0,
             sleeping: 0,
+            needs_reconciliation: 0,
             resident: HashSet::new(),
             paged: BTreeMap::new(),
             paging_in: false,
@@ -748,6 +772,11 @@ pub struct Scheduler {
     pending_paged: HashMap<ArchivedKey, (u64, Box<TaskView>)>,
     /// The side-effect ledger.
     effects: crate::effect::Ledger,
+    /// The executions that wait for the unknown outcome of each call; lazily cleaned: an
+    /// entry counts only while the execution still waits for that call.
+    effect_waiters: HashMap<(String, String), BTreeSet<TaskId>>,
+    /// Verification tasks, with the call each looks up.
+    verifying: HashMap<TaskId, (String, String)>,
 }
 
 type ArchivedKey = (String, String, bool);
@@ -855,6 +884,7 @@ impl GraphTask {
                 .map(|i| i.pending.clone())
                 .unwrap_or_default(),
             awaiting_signal: None,
+            awaiting_effect: None,
             labels: self.labels.as_deref().cloned().unwrap_or_default(),
         }
     }
@@ -1136,6 +1166,8 @@ impl Scheduler {
             dead_letters: Vec::new(),
             pending_paged: HashMap::new(),
             effects: crate::effect::Ledger::default(),
+            effect_waiters: HashMap::new(),
+            verifying: HashMap::new(),
         }
     }
 
@@ -1466,6 +1498,9 @@ impl Scheduler {
                 "resource {resource} does not exist; create it first"
             )));
         }
+        if let Some(v) = &config.verifies {
+            self.check_verifies(name, v)?;
+        }
         // Pausing and draining are operator actions with an audit entry; a config does not
         // undo them.
         let mut config = config;
@@ -1508,6 +1543,11 @@ impl Scheduler {
             QueueAction::Resume => {
                 c.paused = false;
                 c.reject_submits = false;
+            }
+            QueueAction::Reconcile => {
+                return Err(Error::Invalid(
+                    "reconcile decides a task's call: POST /v1/tasks/{id}/reconcile".into(),
+                ));
             }
         }
         let config = c.clone();
@@ -1900,6 +1940,7 @@ impl Scheduler {
             spawned_by: new.spawned_by.map(Box::new),
             children: Vec::new(),
             signals: None,
+            awaiting_effect: None,
             labels: boxed_labels(new.labels),
             compacted: false,
         };
@@ -2600,6 +2641,7 @@ impl Scheduler {
         outcome: Outcome,
         now: Instant,
     ) -> Result<TaskView, Error> {
+        let outcome = self.verifier_outcome(id, outcome);
         let task = self.running_task_mut(id, token)?;
         validate::outcome(&outcome)?;
         task.lease_token = None;
@@ -2776,10 +2818,26 @@ impl Scheduler {
             self.timers.pop_first();
             let lag = now.saturating_duration_since(at);
             if let Some(task) = self.tasks.get_mut(&id) {
-                if task.state == TaskState::Waiting {
-                    // The end of its `max_duration_ms`, while it waits for its children.
+                if matches!(
+                    task.state,
+                    TaskState::Waiting | TaskState::NeedsReconciliation
+                ) {
+                    // The end of its `max_duration_ms`, while it waits for its children or
+                    // for a decision on an unknown outcome.
                     if let Some(l) = task.limits.as_ref().filter(|l| l.total_passed(now)) {
-                        let error = l.total_error();
+                        let mut error = l.total_error();
+                        if task.state == TaskState::NeedsReconciliation {
+                            if let Some(w) = task.awaiting_effect.as_deref() {
+                                error = format!(
+                                    "{error}; effect {}/{}: its outcome is unknown and was not \
+                                     reconciled",
+                                    w.resource, w.key
+                                );
+                            }
+                            if let Some(q) = self.queues.get_mut(&task.queue) {
+                                q.needs_reconciliation = q.needs_reconciliation.saturating_sub(1);
+                            }
+                        }
                         self.events.push(Event::TimedOut {
                             run: task.run_ref(),
                             queue: task.queue.clone(),
@@ -2797,9 +2855,16 @@ impl Scheduler {
                 if let Some(q) = self.queues.get_mut(&queue_name) {
                     q.sleeping = q.sleeping.saturating_sub(1);
                 }
-                // A wait for a signal ends at `max_duration_ms` at the latest.
+                // A wait for a signal ends at `max_duration_ms` at the latest; so does one
+                // for a verifier.
                 if let Some(l) = task.limits.as_ref().filter(|l| l.total_passed(now)) {
-                    let error = l.total_error();
+                    let mut error = l.total_error();
+                    if let Some(w) = task.awaiting_effect.as_deref() {
+                        error = format!(
+                            "{error}; effect {}/{}: its outcome is still unknown",
+                            w.resource, w.key
+                        );
+                    }
                     self.events.push(Event::TimedOut {
                         run,
                         queue: queue_name,
@@ -2967,6 +3032,12 @@ impl Scheduler {
                 self.finish(id, TaskState::Cancelled, None, now);
             }
             TaskState::Waiting => self.finish(id, TaskState::Cancelled, None, now),
+            TaskState::NeedsReconciliation => {
+                if let Some(queue) = self.queues.get_mut(&task.queue) {
+                    queue.needs_reconciliation = queue.needs_reconciliation.saturating_sub(1);
+                }
+                self.finish(id, TaskState::Cancelled, None, now);
+            }
             TaskState::Running => {
                 task.cancel_requested = true;
                 self.dirty.insert(id);
@@ -3005,6 +3076,7 @@ impl Scheduler {
         task.state = state;
         task.finished_at = Some(now);
         task.stopping = None;
+        task.awaiting_effect = None;
         self.dirty.insert(id);
         if error.is_some() {
             task.error = error;
@@ -3071,6 +3143,7 @@ impl Scheduler {
         if held && let Some(key) = key {
             self.release_key_slot(&queue_name, &key, now);
         }
+        self.verification_ended(id, state, now);
     }
 
     /// Frees one slot of a concurrency key and promotes the next blocked task of that key.
@@ -3733,6 +3806,18 @@ impl Scheduler {
                         }
                     }
                 }
+                TaskState::NeedsReconciliation => {
+                    if let Some(at) = task.limits.as_ref().and_then(|l| l.total_deadline) {
+                        s.timers.insert((at, id));
+                    }
+                    if let Some(q) = s.queues.get_mut(&task.queue) {
+                        q.needs_reconciliation += 1;
+                        if let Some(key) = &task.concurrency_key {
+                            *q.key_active.entry(key.clone()).or_insert(0) += 1;
+                            task.holds_key_slot = true;
+                        }
+                    }
+                }
                 TaskState::Waiting => {
                     waiting.push(id);
                     if let Some(at) = task.limits.as_ref().and_then(|l| l.total_deadline) {
@@ -3751,6 +3836,17 @@ impl Scheduler {
                         task.compact();
                     }
                 }
+            }
+            if let Some(w) = task.awaiting_effect.as_deref()
+                && matches!(
+                    task.state,
+                    TaskState::Sleeping | TaskState::NeedsReconciliation
+                )
+            {
+                s.effect_waiters
+                    .entry((w.resource.clone(), w.key.clone()))
+                    .or_default()
+                    .insert(id);
             }
             s.tasks.insert(id, Box::new(task));
         }
@@ -3843,6 +3939,7 @@ impl Scheduler {
                 key_blocked: q.key_blocked_count + waiting.get(name.as_str()).unwrap_or(&0),
                 retry_wait: q.retry_wait,
                 sleeping: q.sleeping,
+                needs_reconciliation: q.needs_reconciliation,
                 paged: q.paged_total(),
                 paused: q.config.paused,
                 reject_submits: q.config.reject_submits,
@@ -4089,7 +4186,10 @@ impl Scheduler {
             attempt: 0,
             lease_token: token,
         };
-        let was = self.effects.get(resource, key).map(|e| e.state);
+        let (was, verifier) = self
+            .effects
+            .get(resource, key)
+            .map_or((None, None), |e| (Some(e.state), e.verify_task_id));
         self.effects
             .decide(resource, key, who, state, outcome, self.clock.ms_of(now))?;
         if was != Some(state) {
@@ -4097,6 +4197,11 @@ impl Scheduler {
                 resource: resource.to_owned(),
                 state,
             });
+        }
+        // A late answer: it decides the call for all that wait for it.
+        if was == Some(crate::effect::EffectState::SentUnknown) {
+            self.effect_known(resource, key, verifier, now);
+            self.pump(now);
         }
         Ok(())
     }

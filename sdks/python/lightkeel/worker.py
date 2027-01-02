@@ -351,8 +351,12 @@ class Context:
 
         - An exception before ``sending()`` leaves the call not sent: the retry calls again.
         - After ``sending()``, an exception, a deadline or a crash leaves the outcome unknown,
-          and it is never called again by itself: this raises :class:`FatalError` then, and
-          in every later attempt or task for the same occurrence.
+          and it is never called again by itself. The execution then waits, holding no
+          worker, until the outcome is known: the resource's verifier looks it up (a queue
+          configured with ``verifies``), or, with none, someone decides it with
+          :meth:`Client.reconcile`. This raises :class:`Sleeping`: let it pass. Then the
+          handler runs again from the start, without using up an attempt. Every later
+          attempt or task for the same occurrence waits the same way.
         - Once confirmed or rejected, ``fn`` is not run again: later attempts and tasks get
           the saved :class:`EffectResult`.
 

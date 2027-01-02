@@ -178,6 +178,9 @@ fn record_from_row(row: &PgRow) -> Result<TaskRecord, StoreError> {
         stopping: row
             .try_get::<Option<Json<lightkeel_core::Stopping>>, _>("stopping")?
             .map(|j| j.0),
+        awaiting_effect: row
+            .try_get::<Option<Json<lightkeel_core::EffectWait>>, _>("awaiting_effect")?
+            .map(|j| j.0),
     })
 }
 
@@ -216,6 +219,7 @@ struct Columns {
     signals: Vec<Option<String>>,
     labels: Vec<Option<String>>,
     stopping: Vec<Option<String>>,
+    awaiting_effect: Vec<Option<String>>,
     /// For new rows only: held in memory.
     resident: Vec<bool>,
 }
@@ -282,6 +286,11 @@ impl Columns {
         self.labels.push(labels_json(&r.labels));
         self.stopping.push(
             r.stopping
+                .as_ref()
+                .and_then(|w| serde_json::to_string(w).ok()),
+        );
+        self.awaiting_effect.push(
+            r.awaiting_effect
                 .as_ref()
                 .and_then(|w| serde_json::to_string(w).ok()),
         );
@@ -446,24 +455,25 @@ INSERT INTO lightkeel_tasks (
     seq, created_at_ms, start_deadline_ms, retry_at_ms, lease_token, lease_expires_ms,
     cancel_requested, result, error, trace_context, finished_at_ms, parent_id, block, checkpoints,
     idempotency_ttl_ms, timeouts, wake_at_ms, resident, retry, spawned_by, children, signals,
-    labels, stopping, updated_at)
+    labels, stopping, awaiting_effect, updated_at)
 SELECT id, queue, state, payload::jsonb, concurrency_key, idempotency_key, priority, attempt,
     max_attempts, seq, created_at_ms, start_deadline_ms, retry_at_ms, lease_token, lease_expires_ms,
     cancel_requested, result::jsonb, error, trace_context, finished_at_ms, parent_id, block,
     checkpoints::jsonb, idempotency_ttl_ms, timeouts::jsonb, wake_at_ms, resident, retry::jsonb,
-    spawned_by::jsonb, children::jsonb, signals::jsonb, labels::jsonb, stopping::jsonb, now()
+    spawned_by::jsonb, children::jsonb, signals::jsonb, labels::jsonb, stopping::jsonb,
+    awaiting_effect::jsonb, now()
 FROM UNNEST(
     $1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::smallint[],
     $8::int[], $9::int[], $10::bigint[], $11::bigint[], $12::bigint[], $13::bigint[],
     $14::bigint[], $15::bigint[], $16::bool[], $17::text[], $18::text[], $19::text[], $20::bigint[],
     $21::uuid[], $22::text[], $23::text[], $24::bigint[], $25::text[],
     $26::bigint[], $27::bool[], $28::text[], $29::text[], $30::text[], $31::text[], $32::text[],
-    $33::text[]
+    $33::text[], $34::text[]
 ) AS u(id, queue, state, payload, concurrency_key, idempotency_key, priority, attempt,
     max_attempts, seq, created_at_ms, start_deadline_ms, retry_at_ms, lease_token,
     lease_expires_ms, cancel_requested, result, error, trace_context, finished_at_ms,
     parent_id, block, checkpoints, idempotency_ttl_ms, timeouts, wake_at_ms, resident, retry,
-    spawned_by, children, signals, labels, stopping)
+    spawned_by, children, signals, labels, stopping, awaiting_effect)
 ON CONFLICT (id) DO UPDATE SET
     state = EXCLUDED.state,
     attempt = EXCLUDED.attempt,
@@ -481,6 +491,7 @@ ON CONFLICT (id) DO UPDATE SET
     children = EXCLUDED.children,
     signals = EXCLUDED.signals,
     stopping = EXCLUDED.stopping,
+    awaiting_effect = EXCLUDED.awaiting_effect,
     updated_at = now()
 ";
 
@@ -518,9 +529,11 @@ ON CONFLICT (queue, idempotency_key, graph) DO UPDATE SET
 
 const UPSERT_EFFECTS: &str = r"
 INSERT INTO lightkeel_effects (resource, key, state, task_id, attempt, lease_token,
-    created_at_ms, updated_at_ms, sending_at_ms, decided_at_ms, outcome, expires_at_ms)
+    created_at_ms, updated_at_ms, sending_at_ms, decided_at_ms, outcome, expires_at_ms,
+    verify_task_id, needs_reconciliation)
 SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::uuid[], $5::int[], $6::bigint[],
-    $7::bigint[], $8::bigint[], $9::bigint[], $10::bigint[], $11::jsonb[], $12::bigint[])
+    $7::bigint[], $8::bigint[], $9::bigint[], $10::bigint[], $11::jsonb[], $12::bigint[],
+    $13::uuid[], $14::bool[])
 ON CONFLICT (resource, key) DO UPDATE SET
     state = EXCLUDED.state,
     task_id = EXCLUDED.task_id,
@@ -531,7 +544,9 @@ ON CONFLICT (resource, key) DO UPDATE SET
     sending_at_ms = EXCLUDED.sending_at_ms,
     decided_at_ms = EXCLUDED.decided_at_ms,
     outcome = EXCLUDED.outcome,
-    expires_at_ms = EXCLUDED.expires_at_ms
+    expires_at_ms = EXCLUDED.expires_at_ms,
+    verify_task_id = EXCLUDED.verify_task_id,
+    needs_reconciliation = EXCLUDED.needs_reconciliation
 ";
 
 const DELETE_EFFECTS: &str = r"
@@ -554,6 +569,8 @@ struct EffectColumns {
     decided_at_ms: Vec<Option<i64>>,
     outcome: Vec<Option<Json<serde_json::Value>>>,
     expires_at_ms: Vec<Option<i64>>,
+    verify_task_id: Vec<Option<uuid::Uuid>>,
+    needs_reconciliation: Vec<bool>,
 }
 
 impl EffectColumns {
@@ -571,6 +588,8 @@ impl EffectColumns {
         self.decided_at_ms.push(e.decided_at_ms.map(i64_of));
         self.outcome.push(e.outcome.clone().map(Json));
         self.expires_at_ms.push(e.expires_at_ms.map(i64_of));
+        self.verify_task_id.push(e.verify_task_id);
+        self.needs_reconciliation.push(e.needs_reconciliation);
     }
 }
 
@@ -598,6 +617,8 @@ fn effect_from_row(row: &PgRow) -> Result<EffectRecord, StoreError> {
             .try_get::<Option<Json<serde_json::Value>>, _>("outcome")?
             .map(|j| j.0),
         expires_at_ms: ms("expires_at_ms")?,
+        verify_task_id: row.try_get("verify_task_id")?,
+        needs_reconciliation: row.try_get("needs_reconciliation")?,
         resource,
         key,
     })
@@ -1027,6 +1048,7 @@ impl Store for PgStore {
                 .bind(&cols.signals)
                 .bind(&cols.labels)
                 .bind(&cols.stopping)
+                .bind(&cols.awaiting_effect)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -1116,6 +1138,8 @@ impl Store for PgStore {
                 .bind(&effects.decided_at_ms)
                 .bind(&effects.outcome)
                 .bind(&effects.expires_at_ms)
+                .bind(&effects.verify_task_id)
+                .bind(&effects.needs_reconciliation)
                 .execute(&mut *tx)
                 .await?;
         }

@@ -64,6 +64,8 @@ pub fn router_with_token(state: Arc<AppState>, token: Option<String>) -> Router 
         .route("/v1/tasks/{id}/effects", post(effect_begin))
         .route("/v1/tasks/{id}/effects/sending", post(effect_sending))
         .route("/v1/tasks/{id}/effects/outcome", post(effect_outcome))
+        .route("/v1/tasks/{id}/effects/await", post(effect_await))
+        .route("/v1/tasks/{id}/reconcile", post(reconcile))
         .route("/v1/effects", get(list_effects))
         .route("/v1/effects/{resource}/{key}", get(get_effect))
         .route("/v1/tasks/{id}/sleep", post(sleep))
@@ -478,16 +480,9 @@ async fn resume_queue(
     control_queue(st, name, headers, body, QueueAction::Resume).await
 }
 
-/// Applies an operator action to a queue, with its audit entry, once both are committed.
-async fn control_queue(
-    State(st): State<Arc<AppState>>,
-    Path(name): Path<String>,
-    headers: header::HeaderMap,
-    Json(body): Json<ControlBody>,
-    action: QueueAction,
-) -> ApiResult<Json<QueueConfig>> {
-    let actor = body
-        .actor
+/// Who does an operator action: `actor` in the body, or the `X-Actor` header.
+fn actor_of(actor: Option<String>, headers: &header::HeaderMap) -> ApiResult<String> {
+    let actor = actor
         .or_else(|| {
             headers
                 .get("x-actor")
@@ -504,6 +499,18 @@ async fn control_queue(
             "actor is longer than {MAX_ACTOR_LEN} bytes"
         )));
     }
+    Ok(actor)
+}
+
+/// Applies an operator action to a queue, with its audit entry, once both are committed.
+async fn control_queue(
+    State(st): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    headers: header::HeaderMap,
+    Json(body): Json<ControlBody>,
+    action: QueueAction,
+) -> ApiResult<Json<QueueConfig>> {
+    let actor = actor_of(body.actor, &headers)?;
     if body
         .reason
         .as_ref()
@@ -1408,6 +1415,47 @@ async fn effect_outcome(
     Ok(Json(serde_json::json!({})))
 }
 
+/// The call's outcome is unknown: waits for it to be known, holding no worker. Answers
+/// after commit.
+async fn effect_await(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<TaskId>,
+    Json(body): Json<EffectBody>,
+) -> ApiResult<Json<lightkeel_core::EffectAwaitAck>> {
+    let ack = st
+        .run_durable(|inner, now| {
+            inner
+                .sched
+                .effect_await(id, body.lease_token, &body.resource, &body.key, now)
+        })
+        .await??;
+    Ok(Json(ack))
+}
+
+#[derive(Deserialize)]
+struct ReconcileBody {
+    #[serde(default)]
+    actor: Option<String>,
+    #[serde(flatten)]
+    decision: lightkeel_core::ReconcileRequest,
+}
+
+/// Decides the unknown outcome that a task waits for, with an audit entry, once committed.
+async fn reconcile(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<TaskId>,
+    headers: header::HeaderMap,
+    Json(body): Json<ReconcileBody>,
+) -> ApiResult<Json<TaskView>> {
+    let actor = actor_of(body.actor, &headers)?;
+    let outcome = body.decision.outcome;
+    let view = st
+        .run_durable(|inner, now| inner.sched.reconcile(id, body.decision, &actor, now))
+        .await??;
+    tracing::warn!(task = %id, %actor, ?outcome, "unknown outcome reconciled");
+    Ok(Json(view))
+}
+
 #[derive(Deserialize)]
 struct EffectQuery {
     resource: Option<String>,
@@ -1698,9 +1746,15 @@ async fn poll(State(st): State<Arc<AppState>>, Json(body): Json<PollBody>) -> Js
 const MIN_RATE_SLEEP: Duration = Duration::from_millis(1);
 
 async fn metrics(State(st): State<Arc<AppState>>) -> impl IntoResponse {
-    let effects = st.run(|inner, _| inner.sched.effect_stats());
+    let (effects, pending) = st.run(|inner, _| {
+        (
+            inner.sched.effect_stats(),
+            inner.sched.reconciliation_pending(),
+        )
+    });
     st.metrics
         .set_effect_stats(&effects, crate::schedule::unix_ms());
+    st.metrics.set_reconciliation_pending(&pending);
     (
         [("content-type", "text/plain; version=0.0.4")],
         st.metrics.render(),

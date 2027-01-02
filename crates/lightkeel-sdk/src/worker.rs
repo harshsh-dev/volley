@@ -563,7 +563,7 @@ impl HandlerError {
         }
     }
 
-    fn sleeping() -> Self {
+    pub(crate) fn sleeping() -> Self {
         Self {
             sleeping: true,
             ..Self::retryable("sleeping")

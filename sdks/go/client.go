@@ -115,11 +115,14 @@ const (
 	RetryWait State = "retry_wait"
 	Sleeping  State = "sleeping"
 	// Waiting: for a signal, its lease ended.
-	Waiting   State = "waiting"
-	Succeeded State = "succeeded"
-	Failed    State = "failed"
-	Cancelled State = "cancelled"
-	Expired   State = "expired"
+	Waiting State = "waiting"
+	// NeedsReconciliation: waiting for someone to decide the unknown outcome of a call with
+	// Client.Reconcile.
+	NeedsReconciliation State = "needs_reconciliation"
+	Succeeded           State = "succeeded"
+	Failed              State = "failed"
+	Cancelled           State = "cancelled"
+	Expired             State = "expired"
 )
 
 // Done tells whether the state is final.
@@ -151,6 +154,8 @@ type Task struct {
 	Stopping bool `json:"stopping"`
 	// AwaitingSignal is the name of the signal it waits for, if it does.
 	AwaitingSignal string `json:"awaiting_signal"`
+	// AwaitingEffect is the call whose unknown outcome it waits for, if it does.
+	AwaitingEffect *EffectWait `json:"awaiting_effect"`
 	// Labels are its submitter's, see Request.Labels.
 	Labels map[string]string `json:"labels"`
 }
@@ -273,6 +278,9 @@ type QueueConfig struct {
 	// OverlapAttempts lets a retry start while the attempt before it may still run. By
 	// default a retry waits until its worker says the attempt stopped, or its lease ran out.
 	OverlapAttempts bool `json:"overlap_attempts,omitempty"`
+	// Verifies makes this queue's handler the verifier of a resource's calls whose outcome
+	// is unknown.
+	Verifies *Verifies `json:"verifies,omitempty"`
 }
 
 // ConfigureQueue creates a queue or replaces its settings.
