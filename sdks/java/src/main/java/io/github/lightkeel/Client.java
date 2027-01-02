@@ -92,6 +92,23 @@ public final class Client {
         call("PUT", "/v1/queues/" + encode(name), mapper.valueToTree(settings), null);
     }
 
+    /**
+     * Creates or updates a downstream resource that queues name with {@code "resource"}: {@code
+     * rate_per_sec} and {@code burst}, {@code mode} ({@code task_start} or {@code per_call}), {@code
+     * max_in_flight} (most tasks or calls at once, across its queues) and {@code breaker} ({@code
+     * failure_percent}, {@code window_ms}, {@code min_calls}, {@code open_ms}: when that share of
+     * the calls in the window failed, its tasks wait, using up no attempts, until a probe goes
+     * through). Changes apply at once.
+     */
+    public void configureResource(String name, Map<String, ?> settings) {
+        call("PUT", "/v1/resources/" + encode(name), mapper.valueToTree(settings), null);
+    }
+
+    /** A resource's config, {@code in_flight} (running against it now) and {@code circuit}. */
+    public JsonNode resource(String name) {
+        return call("GET", "/v1/resources/" + encode(name), null, null);
+    }
+
     /** Submits a task of one step, handled by the handler with the queue's name. */
     public Task submit(String queue, Object payload) {
         return submit(queue, payload, null, new TaskOptions());

@@ -5,8 +5,10 @@ HTTP and JSON, version 1.
 | Method and path | Purpose |
 | --- | --- |
 | `PUT /v1/queues/{name}` | Create or update a queue's limits |
-| `PUT /v1/resources/{name}` | Create or update a [rate-limited resource](RATE_LIMITS.md); `GET` reads it |
-| `POST /v1/resources/{name}/acquire` | Wait up to `wait_ms` for permission to call the resource once |
+| `PUT /v1/resources/{name}` | Create or update a [downstream resource](RATE_LIMITS.md): `rate_per_sec`, `max_in_flight`, `breaker`; `GET` reads it, with `in_flight` and its `circuit` |
+| `POST /v1/resources/{name}/acquire` | Wait up to `wait_ms` for permission to call the resource once; with `max_in_flight`, pass `task_id` and `lease_token` and get a `permit` |
+| `POST /v1/resources/{name}/release` | Give back a permit (`task_id`, `permit`) |
+| `POST /v1/tasks/{id}/downstream` | Report one call to a resource (`lease_token`, `resource`, `ok`) for its circuit breaker; returns the `circuit` state |
 | `PUT /v1/schedules/{name}` | Create or replace a [schedule](SCHEDULES.md) (`cron`, `time_zone`, `task`, `catch_up`, `overlap`, `key`, `paused`); `GET` reads it, `DELETE` removes it |
 | `GET /v1/schedules` | Every schedule, with its last and next run |
 | `GET /v1/queues` | Queue stats |

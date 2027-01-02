@@ -281,7 +281,14 @@ impl Client {
         Ok(self.send(req).await?.1)
     }
 
-    /// Creates or updates a rate-limited resource that queues can share.
+    /// A resource's config, how many tasks or calls run against it now, and its circuit.
+    pub async fn resource(&self, name: &str) -> Result<lightkeel_core::ResourceView, ClientError> {
+        let req = self.http.get(self.url(&format!("/v1/resources/{name}")));
+        Ok(self.send(req).await?.1)
+    }
+
+    /// Creates or updates a downstream resource that queues can share: its rate,
+    /// `max_in_flight` and circuit breaker.
     pub async fn configure_resource(
         &self,
         name: &str,
@@ -327,18 +334,79 @@ impl Client {
     }
 
     /// Waits up to `wait` (max 30 s) for permission to call a resource once. False: not yet.
+    /// A resource with `max_in_flight` needs a running task's lease: see
+    /// [`crate::TaskContext::acquire`].
     pub async fn acquire(&self, name: &str, wait: Duration) -> Result<bool, ClientError> {
+        Ok(self.acquire_for(name, wait, None).await?.0)
+    }
+
+    /// `acquire` for the running task `holder` (id and lease token). Also returns the permit
+    /// to release, for a resource with `max_in_flight`.
+    pub(crate) async fn acquire_for(
+        &self,
+        name: &str,
+        wait: Duration,
+        holder: Option<(TaskId, u64)>,
+    ) -> Result<(bool, Option<u64>), ClientError> {
         #[derive(Deserialize)]
         struct Answer {
             granted: bool,
+            permit: Option<u64>,
         }
         let ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+        let mut body = serde_json::json!({ "wait_ms": ms });
+        if let (Some((id, token)), Some(b)) = (holder, body.as_object_mut()) {
+            b.insert("task_id".into(), serde_json::json!(id));
+            b.insert("lease_token".into(), serde_json::json!(token));
+        }
         let req = self
             .http
             .post(self.url(&format!("/v1/resources/{name}/acquire")))
-            .json(&serde_json::json!({ "wait_ms": ms }));
+            .json(&body);
         let (_, answer): (_, Answer) = self.send(req).await?;
-        Ok(answer.granted)
+        Ok((answer.granted, answer.permit))
+    }
+
+    /// Gives back a permit of task `id`. False: it no longer held it (its lease ended).
+    pub(crate) async fn release(
+        &self,
+        name: &str,
+        id: TaskId,
+        permit: u64,
+    ) -> Result<bool, ClientError> {
+        #[derive(Deserialize)]
+        struct Answer {
+            released: bool,
+        }
+        let req = self
+            .http
+            .post(self.url(&format!("/v1/resources/{name}/release")))
+            .json(&serde_json::json!({ "task_id": id, "permit": permit }));
+        let (_, answer): (_, Answer) = self.send(req).await?;
+        Ok(answer.released)
+    }
+
+    /// Reports one call of task `id` to `resource`, for its circuit breaker. Returns the
+    /// circuit's state, if the resource has a breaker.
+    pub(crate) async fn report_downstream(
+        &self,
+        id: TaskId,
+        lease_token: u64,
+        resource: &str,
+        ok: bool,
+    ) -> Result<Option<lightkeel_core::CircuitState>, ClientError> {
+        #[derive(Deserialize)]
+        struct Answer {
+            circuit: Option<lightkeel_core::CircuitState>,
+        }
+        let req = self
+            .http
+            .post(self.url(&format!("/v1/tasks/{id}/downstream")))
+            .json(&serde_json::json!({
+                "lease_token": lease_token, "resource": resource, "ok": ok,
+            }));
+        let (_, answer): (_, Answer) = self.send(req).await?;
+        Ok(answer.circuit)
     }
 
     pub async fn queues(&self) -> Result<Vec<QueueStats>, ClientError> {

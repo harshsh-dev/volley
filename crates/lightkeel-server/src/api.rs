@@ -10,8 +10,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use lightkeel_core::{
-    Error, LeasedTask, Outcome, QueueAction, QueueConfig, QueueStats, RateLimit, ResourceConfig,
-    Schedule, ScheduleConfig, ScheduleView, SubmitRequest, TaskId, TaskPage, TaskState, TaskView,
+    CircuitState, Error, Grant, LeasedTask, Outcome, QueueAction, QueueConfig, QueueStats,
+    RateLimit, ResourceConfig, ResourceView, Schedule, ScheduleConfig, ScheduleView, SubmitRequest,
+    TaskId, TaskPage, TaskState, TaskView,
 };
 use lightkeel_store::{AuditQuery, DeadLetterEntry, DeadLetterQuery, TaskQuery};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -43,6 +44,7 @@ pub fn router_with_token(state: Arc<AppState>, token: Option<String>) -> Router 
             put(configure_resource).get(get_resource),
         )
         .route("/v1/resources/{name}/acquire", post(acquire))
+        .route("/v1/resources/{name}/release", post(release))
         .route("/v1/schedules", get(list_schedules))
         .route(
             "/v1/schedules/{name}",
@@ -63,6 +65,7 @@ pub fn router_with_token(state: Arc<AppState>, token: Option<String>) -> Router 
         .route("/v1/tasks/{id}/checkpoint", post(checkpoint))
         .route("/v1/tasks/{id}/effects", post(effect_begin))
         .route("/v1/tasks/{id}/effects/sending", post(effect_sending))
+        .route("/v1/tasks/{id}/downstream", post(report_downstream))
         .route("/v1/tasks/{id}/effects/outcome", post(effect_outcome))
         .route("/v1/tasks/{id}/effects/await", post(effect_await))
         .route("/v1/tasks/{id}/reconcile", post(reconcile))
@@ -334,11 +337,12 @@ async fn configure_queue(
     Ok(Json(config))
 }
 
+/// A resource's config, how many run against it, and its circuit.
 async fn get_resource(
     State(st): State<Arc<AppState>>,
     Path(name): Path<String>,
-) -> ApiResult<Json<ResourceConfig>> {
-    st.run(|inner, _| inner.sched.resource_config(&name))
+) -> ApiResult<Json<ResourceView>> {
+    st.run(|inner, now| inner.sched.resource_view(&name, now))
         .map(Json)
         .ok_or_else(|| ApiError::Domain(Error::Invalid(format!("resource {name} does not exist"))))
 }
@@ -540,14 +544,22 @@ async fn control_queue(
 struct AcquireBody {
     #[serde(default)]
     wait_ms: u64,
+    /// The running task that calls, and its lease: needed for a resource with
+    /// `max_in_flight`, whose permit ends with the lease, and to probe a half-open circuit.
+    task_id: Option<TaskId>,
+    lease_token: Option<u64>,
 }
 
 #[derive(Serialize)]
 struct AcquireResponse {
     granted: bool,
+    /// With `max_in_flight`: release it once the call is done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permit: Option<u64>,
 }
 
-/// Longest sleep between tries, so a changed limit reaches waiting callers soon.
+/// Longest sleep between tries, so a changed limit or a freed slot reaches waiting callers
+/// soon.
 const ACQUIRE_RECHECK: Duration = Duration::from_millis(100);
 
 /// Waits up to `wait_ms` for permission to call a resource once.
@@ -556,17 +568,79 @@ async fn acquire(
     Path(name): Path<String>,
     Json(body): Json<AcquireBody>,
 ) -> ApiResult<Json<AcquireResponse>> {
+    let holder = match (body.task_id, body.lease_token) {
+        (Some(id), Some(token)) => Some((id, token)),
+        (None, None) => None,
+        _ => {
+            return Err(Error::Invalid("task_id and lease_token go together".into()).into());
+        }
+    };
     let deadline = Instant::now() + Duration::from_millis(body.wait_ms).min(MAX_WAIT);
     loop {
-        let Some(wait) = st.run(|inner, now| inner.sched.acquire(&name, now))? else {
-            return Ok(Json(AcquireResponse { granted: true }));
+        let wait = match st.run(|inner, now| inner.sched.acquire(&name, holder, now))? {
+            Grant::Granted { permit } => {
+                return Ok(Json(AcquireResponse {
+                    granted: true,
+                    permit,
+                }));
+            }
+            Grant::Wait(wait) => wait.unwrap_or(ACQUIRE_RECHECK),
         };
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Ok(Json(AcquireResponse { granted: false }));
+            return Ok(Json(AcquireResponse {
+                granted: false,
+                permit: None,
+            }));
         }
         tokio::time::sleep(wait.min(left).min(ACQUIRE_RECHECK)).await;
     }
+}
+
+#[derive(Deserialize)]
+struct ReleaseBody {
+    task_id: TaskId,
+    permit: u64,
+}
+
+/// Gives back a permit `acquire` gave. `released` is false if the task no longer held it:
+/// its lease ended, which released it.
+async fn release(
+    State(st): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    Json(body): Json<ReleaseBody>,
+) -> Json<serde_json::Value> {
+    let released = st.run(|inner, _| inner.sched.release(&name, body.task_id, body.permit));
+    Json(serde_json::json!({ "released": released }))
+}
+
+#[derive(Deserialize)]
+struct DownstreamBody {
+    lease_token: u64,
+    resource: String,
+    /// The call went through (true) or failed (false).
+    ok: bool,
+}
+
+#[derive(Serialize)]
+struct DownstreamResponse {
+    /// The resource's circuit after this report; absent without a breaker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    circuit: Option<CircuitState>,
+}
+
+/// A running task reports one call to a downstream resource, for its circuit breaker.
+async fn report_downstream(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<TaskId>,
+    Json(body): Json<DownstreamBody>,
+) -> ApiResult<Json<DownstreamResponse>> {
+    let circuit = st.run(|inner, now| {
+        inner
+            .sched
+            .report_downstream(id, body.lease_token, &body.resource, body.ok, now)
+    })?;
+    Ok(Json(DownstreamResponse { circuit }))
 }
 
 #[derive(Deserialize)]
@@ -1746,12 +1820,14 @@ async fn poll(State(st): State<Arc<AppState>>, Json(body): Json<PollBody>) -> Js
 const MIN_RATE_SLEEP: Duration = Duration::from_millis(1);
 
 async fn metrics(State(st): State<Arc<AppState>>) -> impl IntoResponse {
-    let (effects, pending) = st.run(|inner, _| {
+    let (effects, pending, resources) = st.run(|inner, now| {
         (
             inner.sched.effect_stats(),
             inner.sched.reconciliation_pending(),
+            inner.sched.resource_stats(now),
         )
     });
+    st.metrics.set_resource_stats(&resources);
     st.metrics
         .set_effect_stats(&effects, crate::schedule::unix_ms());
     st.metrics.set_reconciliation_pending(&pending);

@@ -42,7 +42,7 @@ impl Handler for Caller {
         {
             tokio::time::sleep(Duration::from_millis(n * 137 % self.max_delay_ms)).await;
         }
-        ctx.acquire("downstream").await?;
+        let _permit = ctx.acquire("downstream").await?;
         self.downstream.call();
         Ok(json!(null))
     }
@@ -50,11 +50,12 @@ impl Handler for Caller {
 
 fn resource(rate_per_sec: u32, mode: LimitMode) -> ResourceConfig {
     ResourceConfig {
-        limit: RateLimit {
+        limit: Some(RateLimit {
             rate_per_sec,
             burst: 1,
-        },
+        }),
         mode,
+        ..ResourceConfig::default()
     }
 }
 

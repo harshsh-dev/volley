@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::circuit::{Admit, Circuit, CircuitState};
 use crate::error::Error;
 use crate::model::{
     AuditEntry, BlockView, Change, Checkpoint, ChildGroup, DeadLetter, EffectWait, EffectiveRetry,
@@ -34,9 +35,11 @@ use crate::schedule::Schedule;
 use crate::signal::{Inbox, SignalWait, TaskSignals};
 use crate::validate;
 
+pub mod downstream;
 mod fanout;
 mod reconcile;
 mod signals;
+use downstream::resource_gate;
 use fanout::child_id;
 pub use fanout::child_id_of;
 
@@ -128,6 +131,16 @@ pub enum Event {
         queue: String,
         resource: String,
         needs_reconciliation: bool,
+    },
+    /// A resource may let more tasks start: one of its slots came free, or its config
+    /// changed.
+    ResourceFreed {
+        resource: String,
+    },
+    /// A resource's circuit changed state.
+    Circuit {
+        resource: String,
+        state: CircuitState,
     },
     /// Someone decided the unknown outcome of a call with `reconcile`.
     Reconciled {
@@ -605,6 +618,12 @@ struct QueueState {
 struct Resource {
     config: ResourceConfig,
     bucket: Bucket,
+    /// Tasks (`task_start`) and calls (`per_call`) running against it now.
+    in_flight: u32,
+    /// Permits of `per_call` calls, and the task holding each.
+    permits: HashMap<u64, TaskId>,
+    /// With a breaker: its state.
+    circuit: Option<Circuit>,
 }
 
 /// How long until the rate limits of a queue allow a task to start; `None`: now.
@@ -623,7 +642,7 @@ fn token_wait(
         .as_ref()
         .and_then(|name| resources.get_mut(name))
         .filter(|r| r.config.mode == LimitMode::TaskStart)
-        .and_then(|r| r.bucket.wait(r.config.limit, now));
+        .and_then(|r| r.config.limit.and_then(|limit| r.bucket.wait(limit, now)));
     own.max(shared)
 }
 
@@ -635,6 +654,7 @@ fn take_tokens(queue: &mut QueueState, resources: &mut HashMap<String, Resource>
     if let Some(name) = &queue.config.resource
         && let Some(r) = resources.get_mut(name)
         && r.config.mode == LimitMode::TaskStart
+        && r.config.limit.is_some()
     {
         r.bucket.take();
     }
@@ -726,6 +746,13 @@ pub struct Scheduler {
     dirty_queues: HashSet<String>,
     resources: HashMap<String, Resource>,
     dirty_resources: HashSet<String>,
+    /// Running tasks holding a slot of their queue's resource (`task_start`), by task.
+    slots: HashMap<TaskId, String>,
+    /// Running tasks holding `per_call` permits: resource and permit.
+    permits_held: HashMap<TaskId, Vec<(String, u64)>>,
+    /// Running tasks that probe a half-open circuit, and its resource.
+    probing: HashMap<TaskId, String>,
+    next_permit: u64,
     /// Schedules by name, and those changed (set or deleted) since the last `drain_changes`.
     schedules: BTreeMap<String, Schedule>,
     dirty_schedules: BTreeSet<String>,
@@ -1143,6 +1170,10 @@ impl Scheduler {
             dirty_queues: HashSet::new(),
             resources: HashMap::new(),
             dirty_resources: HashSet::new(),
+            slots: HashMap::new(),
+            permits_held: HashMap::new(),
+            probing: HashMap::new(),
+            next_permit: 0,
             schedules: BTreeMap::new(),
             dirty_schedules: BTreeSet::new(),
             graphs: HashMap::new(),
@@ -1580,30 +1611,6 @@ impl Scheduler {
         self.queues.get(name).map(|q| &q.config)
     }
 
-    /// Creates or updates a resource. The new limit and mode apply at once.
-    pub fn configure_resource(&mut self, name: &str, config: ResourceConfig) -> Result<(), Error> {
-        validate_name(name)?;
-        validate_rate(config.limit)?;
-        self.restore_resource(name.to_owned(), config);
-        self.dirty_resources.insert(name.to_owned());
-        Ok(())
-    }
-
-    /// Puts back a persisted resource.
-    pub fn restore_resource(&mut self, name: String, config: ResourceConfig) {
-        self.resources
-            .entry(name)
-            .and_modify(|r| r.config = config)
-            .or_insert_with(|| Resource {
-                config,
-                bucket: Bucket::default(),
-            });
-    }
-
-    pub fn resource_config(&self, name: &str) -> Option<ResourceConfig> {
-        self.resources.get(name).map(|r| r.config)
-    }
-
     /// Creates or replaces a schedule. Its task must be one `submit` would take; the cron
     /// expression and time zone are the caller's to check.
     pub fn put_schedule(&mut self, name: &str, schedule: Schedule) -> Result<(), Error> {
@@ -1641,23 +1648,6 @@ impl Scheduler {
         self.schedules.iter()
     }
 
-    /// Asks to call a resource once. `None`: go ahead; otherwise ask again after that long.
-    /// A resource limiting task starts has counted the call already.
-    pub fn acquire(&mut self, name: &str, now: Instant) -> Result<Option<Duration>, Error> {
-        let r = self
-            .resources
-            .get_mut(name)
-            .ok_or_else(|| Error::Invalid(format!("resource {name} does not exist")))?;
-        if r.config.mode == LimitMode::TaskStart {
-            return Ok(None);
-        }
-        let wait = r.bucket.wait(r.config.limit, now);
-        if wait.is_none() {
-            r.bucket.take();
-        }
-        Ok(wait)
-    }
-
     /// For a queue whose task starts are rate limited and that has a task `poll_submitted`
     /// would hand out: how long until then, zero if a token is there already. `None`: no
     /// rate limit is in the way, so only a change of the queue can bring work.
@@ -1669,7 +1659,10 @@ impl Scheduler {
                 .resource
                 .as_ref()
                 .and_then(|name| self.resources.get(name))
-                .is_some_and(|r| r.config.mode == LimitMode::TaskStart);
+                .is_some_and(|r| {
+                    r.config.mode == LimitMode::TaskStart && r.config.limit.is_some()
+                        || r.circuit.is_some()
+                });
         if !limited
             || queue.config.paused
             || queue.next_ready(up_to).is_none()
@@ -1677,7 +1670,17 @@ impl Scheduler {
         {
             return None;
         }
-        Some(token_wait(queue, &mut self.resources, now).unwrap_or_default())
+        // A full resource or a running probe frees up with an event, not with time.
+        let gate = match resource_gate(queue, &mut self.resources, &mut self.events, now) {
+            Admit::No(None) => return None,
+            Admit::No(Some(wait)) => wait,
+            Admit::Yes | Admit::Probe => Duration::ZERO,
+        };
+        Some(
+            token_wait(queue, &mut self.resources, now)
+                .unwrap_or_default()
+                .max(gate),
+        )
     }
 
     /// Submits a task. Returns the task and whether it was newly created
@@ -2489,6 +2492,10 @@ impl Scheduler {
             if token_wait(queue, &mut self.resources, now).is_some() {
                 break;
             }
+            let admit = resource_gate(queue, &mut self.resources, &mut self.events, now);
+            if matches!(admit, Admit::No(_)) {
+                break;
+            }
             queue.ready.remove(&ready_key);
             let lease_ms = queue.config.lease_ms;
             let id = ready_key.3;
@@ -2532,6 +2539,20 @@ impl Scheduler {
                 Some((g, _)) => begun.push(g),
             }
             take_tokens(queue, &mut self.resources);
+            if let Some(name) = &queue.config.resource
+                && let Some(r) = self.resources.get_mut(name)
+            {
+                if r.config.mode == LimitMode::TaskStart {
+                    r.in_flight = r.in_flight.saturating_add(1);
+                    self.slots.insert(id, name.clone());
+                }
+                if admit == Admit::Probe
+                    && let Some(c) = r.circuit.as_mut()
+                {
+                    c.set_probe(id);
+                    self.probing.insert(id, name.clone());
+                }
+            }
             self.next_token += 1;
             let token = self.next_token;
             let expires = task.lease_end(now, lease_ms);
@@ -2648,9 +2669,8 @@ impl Scheduler {
         task.lease_expires = None;
         let queue_name = task.queue.clone();
         self.dirty.insert(id);
-        if let Some(queue) = self.queues.get_mut(&queue_name) {
-            queue.running = queue.running.saturating_sub(1);
-        }
+        let succeeded = matches!(outcome, Outcome::Success { .. });
+        self.stopped_running(&queue_name, id, Some(succeeded), now);
         match outcome {
             Outcome::Success { result } => {
                 if let Some(task) = self.tasks.get_mut(&id) {
@@ -2769,9 +2789,7 @@ impl Scheduler {
         let queue_name = task.queue.clone();
         let run = task.run_ref();
         self.dirty.insert(id);
-        if let Some(queue) = self.queues.get_mut(&queue_name) {
-            queue.running = queue.running.saturating_sub(1);
-        }
+        self.stopped_running(&queue_name, id, None, now);
         let Some(task) = self.tasks.get_mut(&id) else {
             return Err(Error::NotFound(id));
         };
@@ -3229,9 +3247,7 @@ impl Scheduler {
             .map_or(self.default_config.overlap_attempts, |q| {
                 q.config.overlap_attempts
             });
-        if let Some(queue) = self.queues.get_mut(&queue_name) {
-            queue.running = queue.running.saturating_sub(1);
-        }
+        self.stopped_running(&queue_name, id, Some(false), now);
         if let Some((total, error)) = timed_out {
             self.events.push(Event::TimedOut {
                 run,

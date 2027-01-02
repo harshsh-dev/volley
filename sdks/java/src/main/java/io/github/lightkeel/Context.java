@@ -604,6 +604,38 @@ public final class Context {
         stop.countDown();
     }
 
+    /**
+     * Reports that a call to the downstream {@code resource} went through, for its circuit breaker.
+     * See {@link #downstreamFailed}.
+     */
+    public void downstreamOk(String resource) {
+        reportDownstream(resource, true);
+    }
+
+    /**
+     * Reports that a call to the downstream {@code resource} failed: an error or a timeout of the
+     * other system, not a bad request of this one. When too many of a resource's calls fail, its
+     * circuit opens and its tasks wait, using up no attempts, until a probe goes through. A failed
+     * report is logged, not thrown.
+     */
+    public void downstreamFailed(String resource) {
+        reportDownstream(resource, false);
+    }
+
+    private void reportDownstream(String resource, boolean ok) {
+        ObjectNode body = client.mapper.createObjectNode().put("resource", resource).put("ok", ok);
+        try {
+            JsonNode ack = post("downstream", body);
+            if (!ok && "open".equals(ack.path("circuit").asText())) {
+                System.getLogger("lightkeel").log(System.Logger.Level.WARNING,
+                        "the circuit of " + resource + " is open");
+            }
+        } catch (RuntimeException e) {
+            System.getLogger("lightkeel").log(System.Logger.Level.WARNING,
+                    "reporting a call to " + resource + " failed: " + e.getMessage());
+        }
+    }
+
     JsonNode post(String action, ObjectNode body) {
         body.set("lease_token", leased.path("lease_token"));
         return client.call("POST", "/v1/tasks/" + id() + "/" + action, body, traceparent());

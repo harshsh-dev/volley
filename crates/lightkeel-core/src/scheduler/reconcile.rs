@@ -115,9 +115,7 @@ impl Scheduler {
         let cancelled = task.cancel_requested;
         let limits = task.limits.as_deref().copied();
         self.dirty.insert(id);
-        if let Some(q) = self.queues.get_mut(&queue) {
-            q.running = q.running.saturating_sub(1);
-        }
+        self.stopped_running(&queue, id, None, now);
         let mut needs_reconciliation = false;
         if cancelled {
             self.finish(id, TaskState::Cancelled, Some("cancelled".into()), now);

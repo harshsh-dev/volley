@@ -375,6 +375,27 @@ class Context:
         except Exception as err:  # noqa: BLE001 - nothing more to do about it
             log.debug("could not say %s stopped; its lease runs out instead: %s", self.id, err)
 
+    def downstream_ok(self, resource: str) -> None:
+        """Reports that a call to the downstream ``resource`` went through, for its circuit
+        breaker. See :meth:`downstream_failed`."""
+        self._report_downstream(resource, True)
+
+    def downstream_failed(self, resource: str) -> None:
+        """Reports that a call to the downstream ``resource`` failed: an error or a timeout of
+        the other system, not a bad request of this one. When too many of a resource's calls
+        fail, its circuit opens and its tasks wait, using up no attempts, until a probe goes
+        through. A failed report is logged, not raised."""
+        self._report_downstream(resource, False)
+
+    def _report_downstream(self, resource: str, ok: bool) -> None:
+        try:
+            ack = self._post("downstream", resource=resource, ok=ok)
+        except Exception as err:  # noqa: BLE001 - a report must not fail the handler
+            log.warning("reporting a call to %s failed: %s", resource, err)
+            return
+        if not ok and (ack or {}).get("circuit") == "open":
+            log.warning("the circuit of %s is open", resource)
+
     def _post(self, action: str, **body: Any) -> Any:
         body["lease_token"] = self.fencing_token
         return self._client._call("POST", f"/v1/tasks/{self.id}/{action}", body, self.traceparent)

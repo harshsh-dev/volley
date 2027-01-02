@@ -256,9 +256,7 @@ impl Scheduler {
         if !cancelled && timed_out.is_none() {
             task.state = TaskState::Waiting;
         }
-        if let Some(q) = self.queues.get_mut(&queue) {
-            q.running = q.running.saturating_sub(1);
-        }
+        self.stopped_running(&queue, id, None, now);
         if cancelled {
             self.finish(id, TaskState::Cancelled, Some("cancelled".into()), now);
         } else if let Some(error) = timed_out {

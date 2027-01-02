@@ -129,12 +129,20 @@ If the outcome of a call is unknown, the task waits, holding no worker, until th
 verifier looks it up or someone decides it with `client.reconcile`. See
 [side effects](../../docs/EFFECTS.md).
 
-## Rate limits
+## Rate limits, concurrency and circuit breakers
 
-A queue whose resource is in `per_call` mode is limited only where the handler asks, right before each call:
+A queue whose resource is in `per_call` mode is limited only where the handler asks, right before each call.
+Keep the permit until the call is done: with `max_in_flight`, dropping it gives the slot back.
+Report each call, so the resource's circuit breaker can stop calls while it fails:
 
 ```rust
-ctx.acquire("stripe").await?;
+let permit = ctx.acquire("stripe").await?;
+let answer = charge(&order).await;
+drop(permit);
+match answer {
+    Ok(_) => ctx.downstream_ok("stripe").await,
+    Err(_) => ctx.downstream_failed("stripe").await,
+}
 ```
 
 The task keeps its worker slot while it waits. See [rate limits](https://github.com/lightkeel/lightkeel/blob/main/docs/RATE_LIMITS.md).

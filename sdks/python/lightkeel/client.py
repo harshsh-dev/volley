@@ -277,6 +277,19 @@ class Client:
         lease ran out."""
         return self._call("PUT", f"/v1/queues/{quote(name, safe='')}", config)
 
+    def configure_resource(self, name: str, **config: Any) -> Dict[str, Any]:
+        """Creates or updates a downstream resource that queues name with ``resource=``:
+        ``rate_per_sec`` and ``burst``, ``mode`` (``task_start`` or ``per_call``),
+        ``max_in_flight`` (most tasks or calls at once, across its queues) and ``breaker``
+        (``{"failure_percent": 50, "window_ms": 60000, "min_calls": 10, "open_ms": 30000}``:
+        when that share of the calls in the window failed, its tasks wait, using up no
+        attempts, until a probe goes through). Changes apply at once."""
+        return self._call("PUT", f"/v1/resources/{quote(name, safe='')}", config)
+
+    def resource(self, name: str) -> Dict[str, Any]:
+        """A resource's config, ``in_flight`` (running against it now) and ``circuit``."""
+        return self._call("GET", f"/v1/resources/{quote(name, safe='')}")
+
     def queues(self) -> List[Dict[str, Any]]:
         return self._call("GET", "/v1/queues")
 

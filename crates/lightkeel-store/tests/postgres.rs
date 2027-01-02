@@ -692,11 +692,18 @@ async fn rate_limits_survive_a_restart() -> Result<(), Box<dyn std::error::Error
     };
     let mut s = Scheduler::new(QueueConfig::default(), Duration::from_secs(60));
     let resource = ResourceConfig {
-        limit: RateLimit {
+        limit: Some(RateLimit {
             rate_per_sec: 100,
             burst: 10,
-        },
+        }),
         mode: LimitMode::PerCall,
+        max_in_flight: Some(5),
+        breaker: Some(lightkeel_core::BreakerConfig {
+            failure_percent: 50,
+            window_ms: 10_000,
+            min_calls: 4,
+            open_ms: 2_000,
+        }),
     };
     let queue = QueueConfig {
         rate_limit: Some(RateLimit {

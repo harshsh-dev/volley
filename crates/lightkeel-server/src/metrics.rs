@@ -49,6 +49,9 @@ pub struct Metrics {
     effect_oldest_unknown: IntGaugeVec,
     reconciliation_pending: IntGaugeVec,
     reconciliations: IntCounterVec,
+    resource_in_flight: IntGaugeVec,
+    resource_circuit: IntGaugeVec,
+    circuit_changes: IntCounterVec,
     tasks_in_memory: IntGauge,
     leader: IntGauge,
     task_graphs_finished: IntCounterVec,
@@ -331,6 +334,24 @@ impl Metrics {
                 "Unknown outcomes decided with reconcile",
                 &["queue", "resource", "outcome"],
             )?,
+            resource_in_flight: gauge_with(
+                &r,
+                "resource_in_flight",
+                "Tasks (task_start) or calls (per_call) running against a resource now",
+                &["resource"],
+            )?,
+            resource_circuit: gauge_with(
+                &r,
+                "resource_circuit",
+                "1 for the state a resource's circuit is in (closed, open, half_open), 0 for the others",
+                &["resource", "state"],
+            )?,
+            circuit_changes: counter(
+                &r,
+                "resource_circuit_changes_total",
+                "Times a resource's circuit moved to a state",
+                &["resource", "state"],
+            )?,
             tasks_in_memory,
             task_graphs_finished: counter(
                 &r,
@@ -440,6 +461,11 @@ impl Metrics {
                     },
                 ])
                 .inc(),
+            Event::Circuit { resource, state } => self
+                .circuit_changes
+                .with_label_values(&[resource.as_str(), state.as_str()])
+                .inc(),
+            Event::ResourceFreed { .. } => {}
             Event::AttemptStopped { queue, waited, .. } => self
                 .stop_wait
                 .with_label_values(&[queue.as_str()])
@@ -621,6 +647,27 @@ impl Metrics {
             self.reconciliation_pending
                 .with_label_values(&[queue.as_str(), resource.as_str()])
                 .set(i64::try_from(*n).unwrap_or(i64::MAX));
+        }
+    }
+
+    /// Set at each scrape: each resource's in-flight count and circuit state.
+    pub fn set_resource_stats(
+        &self,
+        stats: &[(String, u32, Option<lightkeel_core::CircuitState>)],
+    ) {
+        self.resource_in_flight.reset();
+        self.resource_circuit.reset();
+        for (name, in_flight, circuit) in stats {
+            self.resource_in_flight
+                .with_label_values(&[name.as_str()])
+                .set(i64::from(*in_flight));
+            if let Some(current) = circuit {
+                for state in lightkeel_core::CircuitState::ALL {
+                    self.resource_circuit
+                        .with_label_values(&[name.as_str(), state.as_str()])
+                        .set(i64::from(state == *current));
+                }
+            }
         }
     }
 

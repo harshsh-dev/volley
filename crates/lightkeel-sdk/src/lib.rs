@@ -24,10 +24,11 @@ mod worker;
 pub use client::{Client, ClientError};
 pub use effect::{Decided, EffectCall, EffectResult};
 pub use lightkeel_core::{
-    BlockSpec, BlockState, BlockView, Checkpoint, ChildGroup, ChildrenPage, EffectRecord,
-    EffectState, EffectiveRetry, FailedBlock, Failure, Join, LeasedTask, NodeStatus, OnFailure,
-    Outcome, ParallelSpec, ParentClose, QueueConfig, QueueStats, RetryPolicy, Signal, SignalAck,
+    BlockSpec, BlockState, BlockView, BreakerConfig, Checkpoint, ChildGroup, ChildrenPage,
+    CircuitState, EffectRecord, EffectState, EffectiveRetry, FailedBlock, Failure, Join,
+    LeasedTask, LimitMode, NodeStatus, OnFailure, Outcome, ParallelSpec, ParentClose, QueueConfig,
+    QueueStats, RateLimit, ResourceConfig, ResourceView, RetryPolicy, Signal, SignalAck,
     SignalRequest, SpawnedBy, Step, SubmitRequest, TaskFilter, TaskId, TaskPage, TaskState,
     TaskSummary, TaskView,
 };
-pub use worker::{Handler, HandlerError, TaskContext, Worker, WorkerConfig};
+pub use worker::{Handler, HandlerError, Permit, TaskContext, Worker, WorkerConfig};
