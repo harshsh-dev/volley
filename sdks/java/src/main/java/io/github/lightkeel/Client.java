@@ -203,6 +203,24 @@ public final class Client {
     }
 
     /**
+     * Decides the unknown outcome of the call that task {@code id} waits for, and wakes every
+     * execution that waits for it. {@code outcome} is {@code "confirmed"} (it took effect; {@code
+     * value} is saved and returned to the handler) or {@code "rejected"} (it did not: the call is
+     * made again, under the same key). {@code actor} and {@code reason} go to the audit log. A task
+     * that waits for no call gets an {@link ApiException} ({@code effect_conflict}).
+     */
+    public Task reconcile(String id, String outcome, Object value, String actor, String reason) {
+        ObjectNode body = mapper.createObjectNode().put("outcome", outcome).put("actor", actor);
+        if (value != null) {
+            body.set("value", mapper.valueToTree(value));
+        }
+        if (reason != null) {
+            body.put("reason", reason);
+        }
+        return new Task(call("POST", "/v1/tasks/" + encode(id) + "/reconcile", body, null), mapper);
+    }
+
+    /**
      * Sends the signal {@code name} to a task: one with a plan (for all of its blocks), or without.
      * Returns once it is durable, so a handler waiting for it gets it even if its worker is down now.
      *

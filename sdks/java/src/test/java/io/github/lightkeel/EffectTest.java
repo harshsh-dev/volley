@@ -78,7 +78,7 @@ class EffectTest {
         worker.on(queue, ctx -> {
             String target = targets[Math.min(ctx.attempt(), targets.length) - 1];
             String key = ctx.input(String.class);
-            EffectResult got = ctx.effect("payments", key, call -> {
+            EffectResult got = ctx.effect(queue, key, call -> {
                 if (target.equals("fail")) {
                     throw new IllegalStateException("validation service down");
                 }
@@ -107,10 +107,10 @@ class EffectTest {
         Task again = client.run(queue, key);
         assertEquals(first.json().path("result"), again.json().path("result"));
         assertEquals(1, count(key));
-        JsonNode entry = client.effect("payments", key).orElseThrow();
+        JsonNode entry = client.effect(queue, key).orElseThrow();
         assertEquals("confirmed", entry.path("state").asText());
         assertEquals(first.id(), entry.path("task_id").asText());
-        assertTrue(client.effect("payments", "never").isEmpty());
+        assertTrue(client.effect(queue, "never").isEmpty());
     }
 
     @Test
@@ -131,17 +131,83 @@ class EffectTest {
         assertEquals(1, count(key));
     }
 
+    private Task until(String id, String state) {
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (true) {
+            Task task = client.get(id);
+            if (task.state().equals(state)) {
+                return task;
+            }
+            assertTrue(System.nanoTime() < deadline, "not " + state + ": " + task.json());
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+
     @Test
     void aCallThatTimedOutAfterSendingIsNeverRepeated() {
+        // No verifier for the resource (the queue's name): the task waits for a decision.
         payThrough(bankUrl + "/hang", bankUrl + "/pay");
         String key = key();
-        var failed = assertThrows(TaskFailedException.class, () -> client.run(queue, key));
-        Task task = failed.task();
-        assertEquals(1, task.json().path("attempt").asInt());
-        assertTrue(task.error().contains("no known outcome"), task.error());
-        assertEquals("sent_unknown", client.effect("payments", key).orElseThrow().path("state").asText());
-        var other = assertThrows(TaskFailedException.class, () -> client.run(queue, key));
-        assertTrue(other.task().error().contains(task.id()), other.task().error());
+        Task task = client.submit(queue, key);
+        Task waiting = until(task.id(), "needs_reconciliation");
+        assertEquals(1, waiting.json().path("attempt").asInt());
+        assertEquals(key, waiting.awaitingEffect().path("key").asText());
+        JsonNode entry = client.effect(queue, key).orElseThrow();
+        assertEquals("sent_unknown", entry.path("state").asText());
+        assertTrue(entry.path("needs_reconciliation").asBoolean());
+        // Nor by another task for the same order: it waits for the same decision.
+        Task other = client.submit(queue, key);
+        until(other.id(), "needs_reconciliation");
         assertEquals(1, count(key));
+        // Someone checks with the bank and decides; both go on with the saved value.
+        client.reconcile(task.id(), "confirmed", "p-1", "ana", "in the statement");
+        for (Task t : new Task[] {task, other}) {
+            JsonNode result = until(t.id(), "succeeded").json().path("result");
+            assertEquals("confirmed", result.path("state").asText());
+            assertEquals("p-1", result.path("value").asText());
+        }
+        assertEquals(1, count(key));
+        var conflict = assertThrows(ApiException.class, () -> client.reconcile(task.id(), "confirmed", null, "ana", null));
+        assertEquals("effect_conflict", conflict.code());
+    }
+
+    @Test
+    void aVerifierThatAnswersUnknownThreeTimesThenConfirmedMakesTheTaskSucceedWithoutASecondCall() {
+        String verify = queue + "-verify";
+        client.configureQueue(verify, Map.of(
+                "lease_ms", 2000,
+                "verifies", Map.of(
+                        "resource", queue,
+                        "first_backoff_ms", 20,
+                        "max_backoff_ms", 100,
+                        "max_attempts", 10,
+                        "verify_within_ms", 60000)));
+        java.util.List<JsonNode> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Worker verifier = new Worker(client, verify);
+        try {
+            verifier.on(verify, ctx -> {
+                asked.add(ctx.input(JsonNode.class));
+                return asked.size() <= 3
+                        ? Map.of("state", "unknown")
+                        : Map.of("state", "confirmed", "outcome", "paid, says the bank");
+            }).start();
+            payThrough(bankUrl + "/hang", bankUrl + "/pay");
+            String key = key();
+            Task task = client.run(queue, key);
+            assertEquals("confirmed", task.json().path("result").path("state").asText());
+            assertEquals("paid, says the bank", task.json().path("result").path("value").asText());
+            assertEquals(1, task.json().path("attempt").asInt());
+            assertEquals(1, count(key));
+            assertEquals(4, asked.size());
+            assertEquals(queue, asked.get(0).path("resource").asText());
+            assertEquals(key, asked.get(0).path("key").asText());
+            assertEquals(task.id(), asked.get(0).path("task_id").asText());
+        } finally {
+            verifier.close();
+        }
     }
 }

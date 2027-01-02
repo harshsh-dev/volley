@@ -56,7 +56,7 @@ parts of their task and are not listed. Every filter given must match:
 | Parameter | Lists the tasks |
 | --- | --- |
 | `queue` | of this queue |
-| `state` | in one of these states, separated by commas: `queued`, `running`, `retry_wait`, `sleeping`, `waiting`, `succeeded`, `failed`, `cancelled`, `expired` |
+| `state` | in one of these states, separated by commas: `queued`, `running`, `retry_wait`, `sleeping`, `waiting`, `needs_reconciliation`, `succeeded`, `failed`, `cancelled`, `expired` |
 | `label.NAME` | whose label `NAME` has this value. Repeat with other names for more labels |
 | `idempotency_prefix` | whose idempotency key starts with this text |
 | `since_ms`, `until_ms` | created at or after `since_ms`, and before `until_ms` (Unix milliseconds) |

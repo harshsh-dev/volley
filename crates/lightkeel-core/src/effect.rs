@@ -93,6 +93,13 @@ pub struct EffectRecord {
     /// When it is dropped; `None` while its outcome is unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_ms: Option<u64>,
+    /// The task of the resource's verifier that looks its outcome up, while one runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_task_id: Option<TaskId>,
+    /// Its outcome is unknown and no verifier will find it: a person or a system decides it
+    /// with `reconcile`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_reconciliation: bool,
 }
 
 /// What came of a call, as the attempt that made it reports it.
@@ -109,6 +116,42 @@ impl EffectOutcome {
     pub fn new(state: EffectState, outcome: Option<Value>) -> Self {
         Self { state, outcome }
     }
+}
+
+/// The answer to `effect_await`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EffectAwaitAck {
+    pub state: EffectState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Value>,
+    /// True: the outcome is unknown, so the lease ended. The execution runs again once it is
+    /// decided, without using up an attempt.
+    pub waiting: bool,
+    /// While it waits: no verifier will decide it, so it waits for `reconcile`.
+    #[serde(default)]
+    pub needs_reconciliation: bool,
+}
+
+/// A decision on an unknown outcome, by a verifier or by `reconcile`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// It took effect: the waiting executions get `confirmed`, with the value.
+    Confirmed,
+    /// It did not take effect: the call is made again, under the same key.
+    Rejected,
+}
+
+/// `POST /v1/tasks/{id}/reconcile`: decides the unknown outcome that the task waits for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReconcileRequest {
+    pub outcome: Verdict,
+    /// Saved with a confirmation, and returned to the handler.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    /// Why, for the audit log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// The answer to `begin`.
@@ -153,6 +196,11 @@ impl Default for Ledger {
             retention_ms: DEFAULT_RETENTION_MS,
         }
     }
+}
+
+/// A resource name, as a verifier's queue names it.
+pub(crate) fn check_resource(resource: &str) -> Result<(), Error> {
+    check_names(resource, "-")
 }
 
 fn check_names(resource: &str, key: &str) -> Result<(), Error> {
@@ -282,6 +330,8 @@ impl Ledger {
             decided_at_ms: None,
             outcome: None,
             expires_at_ms: None,
+            verify_task_id: None,
+            needs_reconciliation: false,
         });
         Ok(EffectBegun {
             state: EffectState::NotSent,
@@ -364,9 +414,83 @@ impl Ledger {
         if state == EffectState::NotSent {
             e.sending_at_ms = None;
         }
+        e.verify_task_id = None;
+        e.needs_reconciliation = false;
         e.updated_at_ms = now_ms;
         self.put(e);
         Ok(())
+    }
+
+    /// Decides an unknown outcome from outside the attempt that made the call: by the
+    /// resource's verifier, or by `reconcile`. `Confirmed` saves `outcome`, which later
+    /// attempts get; `NotSent` (it did not take effect) lets the call be made again.
+    pub(crate) fn settle(
+        &mut self,
+        resource: &str,
+        key: &str,
+        state: EffectState,
+        outcome: Option<Value>,
+        now_ms: u64,
+    ) -> Result<(), Error> {
+        if !matches!(state, EffectState::Confirmed | EffectState::NotSent) {
+            return Err(Error::Invalid(
+                "an unknown outcome is settled as confirmed, or as not taken effect".into(),
+            ));
+        }
+        if let Some(v) = &outcome {
+            validate::json("an effect's outcome", v)?;
+        }
+        let k = (resource.to_owned(), key.to_owned());
+        let e = self
+            .entries
+            .get(&k)
+            .ok_or_else(|| conflict(resource, key, "not begun"))?;
+        if e.state != EffectState::SentUnknown {
+            return Err(conflict(resource, key, "its outcome is not unknown"));
+        }
+        let mut e = e.clone();
+        e.state = state;
+        e.outcome = if state.decided() { outcome } else { None };
+        e.decided_at_ms = state.decided().then_some(now_ms);
+        if state == EffectState::NotSent {
+            e.sending_at_ms = None;
+        }
+        e.verify_task_id = None;
+        e.needs_reconciliation = false;
+        e.updated_at_ms = now_ms;
+        self.put(e);
+        Ok(())
+    }
+
+    /// While its outcome is unknown: the verification that runs for it, or that none will
+    /// and it needs reconciliation.
+    pub(crate) fn set_verification(
+        &mut self,
+        resource: &str,
+        key: &str,
+        verify_task_id: Option<TaskId>,
+        needs_reconciliation: bool,
+    ) {
+        let k = (resource.to_owned(), key.to_owned());
+        let Some(e) = self.entries.get_mut(&k) else {
+            return;
+        };
+        if e.state != EffectState::SentUnknown
+            || (e.verify_task_id == verify_task_id
+                && e.needs_reconciliation == needs_reconciliation)
+        {
+            return;
+        }
+        e.verify_task_id = verify_task_id;
+        e.needs_reconciliation = needs_reconciliation;
+        self.dirty.insert(k);
+    }
+
+    /// The entries whose verification task runs, with that task.
+    pub(crate) fn verifying(&self) -> impl Iterator<Item = (TaskId, &EffectRecord)> {
+        self.entries
+            .values()
+            .filter_map(|e| e.verify_task_id.map(|t| (t, e)))
     }
 
     /// Stores `e` and (re)sets when it is dropped.

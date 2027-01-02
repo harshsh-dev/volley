@@ -441,6 +441,7 @@ pub(crate) mod persistence {
                 for e in self.effects.values() {
                     s.restore_effect(e.clone());
                 }
+                s.resume_effect_waits(now);
                 s
             })
             .unwrap()

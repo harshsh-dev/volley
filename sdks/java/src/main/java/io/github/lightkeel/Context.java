@@ -263,8 +263,12 @@ public final class Context {
      * <ul>
      *   <li>An exception before {@code sending()} leaves the call not sent: the retry calls again.
      *   <li>After {@code sending()}, an exception, a deadline or a crash leaves the outcome unknown,
-     *       and it is never called again by itself: this throws {@link FatalException} then, and in
-     *       every later attempt or task for the same occurrence.
+     *       and it is never called again by itself. The execution then waits, holding no worker,
+     *       until the outcome is known: the resource's verifier looks it up (a queue configured
+     *       with {@code verifies}), or, with none, someone decides it with {@link
+     *       Client#reconcile}. This throws {@link SleepingException}: let it pass. Then the
+     *       handler runs again from the start, without using up an attempt. Every later attempt
+     *       or task for the same occurrence waits the same way.
      *   <li>Once confirmed or rejected, {@code fn} is not run again: later attempts and tasks get
      *       the saved result.
      * </ul>
@@ -291,8 +295,8 @@ public final class Context {
             if (state.equals(EffectResult.CONFIRMED) || state.equals(EffectResult.REJECTED)) {
                 return new EffectResult(state, begun.path("outcome"));
             }
-            throw unknownEffect(resource, key,
-                    "sent by task " + begun.path("task_id").asText() + " with no known outcome", null);
+            return waitForOutcome(resource, key,
+                    "sent by task " + begun.path("task_id").asText() + " with no known outcome");
         }
         EffectCall call = new EffectCall(this, resource, key);
         Decided decided;
@@ -305,7 +309,7 @@ public final class Context {
                 throw e;
             }
             if (!call.notSent) {
-                throw unknownEffect(resource, key, e.toString(), e);
+                return waitForOutcome(resource, key, e.toString());
             }
             recordEffect(resource, key, "not_sent", null);
             throw e;
@@ -351,6 +355,44 @@ public final class Context {
             Client.sleep(backoff);
             backoff *= 2;
         }
+    }
+
+    /**
+     * The outcome of the call is unknown: the execution waits until it is known, holding no
+     * worker, and the handler runs again from the start. Throws {@link SleepingException} while
+     * it waits.
+     */
+    private EffectResult waitForOutcome(String resource, String key, String why) {
+        ObjectNode body = client.mapper.createObjectNode().put("resource", resource).put("key", key);
+        JsonNode ack;
+        try {
+            ack = post("effects/await", body);
+        } catch (OrchestratorException e) {
+            if (e.leaseLost()) {
+                throw new LeaseLostException();
+            }
+            if (e.rejected()) {
+                throw unknownEffect(resource, key, why + "; " + e.getMessage(), e);
+            }
+            throw e;
+        }
+        if (ack.path("waiting").asBoolean()) {
+            if (ack.path("needs_reconciliation").asBoolean()) {
+                System.getLogger("lightkeel").log(System.Logger.Level.WARNING,
+                        "the outcome of " + resource + "/" + key + " is unknown (" + why + "): the task waits for reconcile");
+            }
+            lose();
+            throw new SleepingException();
+        }
+        String state = ack.path("state").asText();
+        if (state.equals(EffectResult.CONFIRMED) || state.equals(EffectResult.REJECTED)) {
+            return new EffectResult(state, ack.path("outcome"));
+        }
+        if (state.equals("not_sent")) {
+            throw new IllegalStateException(
+                    "effect " + resource + "/" + key + " did not take effect; the next attempt sends it");
+        }
+        throw unknownEffect(resource, key, why, null);
     }
 
     private static FatalException unknownEffect(String resource, String key, String why, Throwable cause) {

@@ -720,6 +720,8 @@ impl AppState {
                 | Event::Retrying { .. }
                 | Event::AttemptStopped { .. }
                 | Event::Effect { .. }
+                | Event::AwaitingEffect { .. }
+                | Event::Reconciled { .. }
                 | Event::Checkpointed { .. }
                 | Event::TimedOut { .. }
                 | Event::Sleeping { .. }

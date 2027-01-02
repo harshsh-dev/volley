@@ -166,6 +166,43 @@ pub fn log(event: &Event) {
             confirmed = *confirmed,
             "the attempt that timed out has stopped; its retry may start"
         ),
+        Event::AwaitingEffect {
+            run,
+            queue,
+            resource,
+            needs_reconciliation,
+        } => {
+            if *needs_reconciliation {
+                activity!(
+                    warn,
+                    run,
+                    queue,
+                    "needs_reconciliation",
+                    resource = %resource,
+                    "the outcome of a call is unknown and no verifier will find it: decide it with reconcile"
+                );
+            } else {
+                activity!(
+                    info,
+                    run,
+                    queue,
+                    "verifying",
+                    resource = %resource,
+                    "the outcome of a call is unknown: its verifier looks it up; no worker is held"
+                );
+            }
+        }
+        Event::Reconciled {
+            queue,
+            resource,
+            outcome,
+        } => tracing::warn!(
+            target: TARGET,
+            queue = queue.as_str(),
+            resource = resource.as_str(),
+            ?outcome,
+            "unknown outcome reconciled"
+        ),
         Event::Effect { resource, state } => tracing::info!(
             target: TARGET,
             resource = resource.as_str(),

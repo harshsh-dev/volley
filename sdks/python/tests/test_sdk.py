@@ -768,7 +768,7 @@ class EffectTest(unittest.TestCase):
                         call.not_sent()
                     raise
 
-            got = ctx.effect("payments", ctx.input, call_bank)
+            got = ctx.effect(self.queue, ctx.input, call_bank)
             return {"state": got.state, "value": got.value}
 
         self.worker.start()
@@ -783,9 +783,9 @@ class EffectTest(unittest.TestCase):
         self.assertEqual(first.result, {"state": "confirmed", "value": f"paid {key}"})
         self.assertEqual(self.client.run(self.queue, key).result, first.result)
         self.assertEqual(self.bank.count(key), 1)
-        entry = self.client.effect("payments", key)
+        entry = self.client.effect(self.queue, key)
         self.assertEqual((entry["state"], entry["task_id"]), ("confirmed", first.id))
-        self.assertIsNone(self.client.effect("payments", "never"))
+        self.assertIsNone(self.client.effect(self.queue, "never"))
 
     def test_a_failure_before_sending_is_retried_and_pays_once(self):
         self.pay_through("fail", f"{self.bank.url}/pay")
@@ -799,20 +799,72 @@ class EffectTest(unittest.TestCase):
         task = self.client.run(self.queue, key)
         self.assertEqual((task.attempt, self.bank.count(key)), (2, 1))
 
+    def until(self, task_id, state):
+        deadline = time.monotonic() + 10
+        while True:
+            task = self.client.get(task_id)
+            if task.state == state:
+                return task
+            self.assertLess(time.monotonic(), deadline, f"not {state}: {task}")
+            time.sleep(0.02)
+
     def test_a_call_that_timed_out_after_sending_is_never_repeated(self):
+        # No verifier for the resource (the queue's name): the task waits for a decision.
         self.pay_through(f"{self.bank.url}/hang", f"{self.bank.url}/pay")
         key = self.key()
-        with self.assertRaises(TaskFailed) as failed:
-            self.client.run(self.queue, key, timeout=10)
-        task = failed.exception.task
-        self.assertEqual(task.attempt, 1)
-        self.assertIn("no known outcome", task.error)
-        self.assertEqual(self.client.effect("payments", key)["state"], "sent_unknown")
-        with self.assertRaises(TaskFailed) as other:
-            self.client.run(self.queue, key, timeout=10)
-        self.assertIn(task.id, other.exception.task.error)
+        task = self.client.submit(self.queue, key)
+        waiting = self.until(task.id, "needs_reconciliation")
+        self.assertEqual(waiting.attempt, 1)
+        self.assertEqual(waiting.awaiting_effect, {"resource": self.queue, "key": key})
+        entry = self.client.effect(self.queue, key)
+        self.assertEqual(entry["state"], "sent_unknown")
+        self.assertTrue(entry["needs_reconciliation"])
+        # Nor by another task for the same order: it waits for the same decision.
+        other = self.client.submit(self.queue, key)
+        self.until(other.id, "needs_reconciliation")
         self.assertEqual(self.bank.count(key), 1)
+        # Someone checks with the bank and decides; both go on with the saved value.
+        self.client.reconcile(task.id, "confirmed", "p-1", actor="ana", reason="in the statement")
+        for t in (task, other):
+            self.assertEqual(self.until(t.id, "succeeded").result, {"state": "confirmed", "value": "p-1"})
+        self.assertEqual(self.bank.count(key), 1)
+        with self.assertRaises(ApiError) as err:
+            self.client.reconcile(task.id, "confirmed", actor="ana")
+        self.assertEqual(err.exception.code, "effect_conflict")
 
+    def test_a_verifier_that_answers_unknown_three_times_then_confirmed_makes_the_task_succeed_without_a_second_call(self):
+        verify = f"{self.queue}-verify"
+        self.client.configure_queue(
+            verify,
+            lease_ms=2000,
+            verifies={
+                "resource": self.queue,
+                "first_backoff_ms": 20,
+                "max_backoff_ms": 100,
+                "max_attempts": 10,
+                "verify_within_ms": 60000,
+            },
+        )
+        asked = []
+        verifier = Worker(self.client, verify)
+        self.addCleanup(verifier.stop)
+
+        @verifier.on(verify)
+        def look_up(ctx):
+            asked.append(ctx.input)
+            if len(asked) <= 3:
+                return {"state": "unknown"}
+            return {"state": "confirmed", "outcome": "paid, says the bank"}
+
+        verifier.start()
+        self.pay_through(f"{self.bank.url}/hang", f"{self.bank.url}/pay")
+        key = self.key()
+        task = self.client.run(self.queue, key, timeout=10)
+        self.assertEqual(task.result, {"state": "confirmed", "value": "paid, says the bank"})
+        self.assertEqual(task.attempt, 1)
+        self.assertEqual(self.bank.count(key), 1)
+        self.assertEqual(len(asked), 4)
+        self.assertEqual((asked[0]["resource"], asked[0]["key"], asked[0]["task_id"]), (self.queue, key, task.id))
 
 if __name__ == "__main__":
     unittest.main()

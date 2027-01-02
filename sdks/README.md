@@ -15,6 +15,7 @@ The [Java](java), [Python](python) and [Go](go) SDKs work the same way. The Rust
 | In an `on_failure` step: what went wrong | `ctx.failure()` | `ctx.failure` | `e.Failure` |
 | Was the task cancelled? | `ctx.cancelled()` | `ctx.cancelled` | `ctx.Done()` |
 | Call an outside system once per occurrence ([side effects](../docs/EFFECTS.md)) | `ctx.effect("payments", key, call -> Decided.confirmed(call.send(request, timeout, handler).body()))` | `ctx.effect("payments", key, fn)`, where `fn(call)` calls `call.sending()` and returns `Confirmed(value)` | `e.Effect(ctx, "payments", key, func(ctx context.Context, call *lightkeel.EffectCall) (lightkeel.Decided, error) {...})`, with `call.Do(req, timeout)` |
+| Decide an unknown outcome ([reconcile](../docs/EFFECTS.md#unknown-outcomes-verify-then-reconcile)) | `client.reconcile(id, "confirmed", value, "ana", reason)` | `client.reconcile(id, "confirmed", value, actor="ana")` | `client.Reconcile(ctx, id, lightkeel.ReconcileRequest{Outcome: "confirmed", Actor: "ana"})` |
 | Time left in the attempt ([timeouts](../docs/BLOCKS.md#timeouts)) | `ctx.remaining()`, an `Optional<Duration>` | `ctx.remaining()`, seconds or None | `e.Remaining()` |
 | Timeout for an outgoing call | `ctx.timeoutFor(Duration.ofSeconds(10))`, or `ctx.send(request, timeout, handler)` | `requests.post(url, timeout=ctx.timeout_for(10))` | `e.TimeoutFor(10 * time.Second)`, or `e.Do(req, 10*time.Second)` |
 

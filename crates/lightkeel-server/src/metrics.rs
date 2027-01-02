@@ -47,6 +47,8 @@ pub struct Metrics {
     effects: IntCounterVec,
     effects_held: IntGaugeVec,
     effect_oldest_unknown: IntGaugeVec,
+    reconciliation_pending: IntGaugeVec,
+    reconciliations: IntCounterVec,
     tasks_in_memory: IntGauge,
     leader: IntGauge,
     task_graphs_finished: IntCounterVec,
@@ -317,6 +319,18 @@ impl Metrics {
                 "Age of the oldest side effect whose outcome is unknown (sent_unknown)",
                 &["resource"],
             )?,
+            reconciliation_pending: gauge_with(
+                &r,
+                "reconciliation_pending",
+                "Executions that wait for a decision on the unknown outcome of a call: no verifier will find it",
+                &["queue", "resource"],
+            )?,
+            reconciliations: counter(
+                &r,
+                "reconciliations_total",
+                "Unknown outcomes decided with reconcile",
+                &["queue", "resource", "outcome"],
+            )?,
             tasks_in_memory,
             task_graphs_finished: counter(
                 &r,
@@ -411,11 +425,29 @@ impl Metrics {
                 .effects
                 .with_label_values(&[resource.as_str(), state.as_str()])
                 .inc(),
+            Event::Reconciled {
+                queue,
+                resource,
+                outcome,
+            } => self
+                .reconciliations
+                .with_label_values(&[
+                    queue.as_str(),
+                    resource.as_str(),
+                    match outcome {
+                        lightkeel_core::Verdict::Confirmed => "confirmed",
+                        lightkeel_core::Verdict::Rejected => "rejected",
+                    },
+                ])
+                .inc(),
             Event::AttemptStopped { queue, waited, .. } => self
                 .stop_wait
                 .with_label_values(&[queue.as_str()])
                 .observe(waited.as_secs_f64()),
-            Event::Sleeping { .. } | Event::Awaiting { .. } | Event::AwaitingSignal { .. } => {}
+            Event::Sleeping { .. }
+            | Event::Awaiting { .. }
+            | Event::AwaitingSignal { .. }
+            | Event::AwaitingEffect { .. } => {}
             Event::Signalled { queue, .. } => {
                 self.signals
                     .with_label_values(&[queue.as_str(), "sent"])
@@ -576,6 +608,19 @@ impl Metrics {
                     .with_label_values(&[resource.as_str()])
                     .set(i64::try_from(now_ms.saturating_sub(at) / 1_000).unwrap_or(i64::MAX));
             }
+        }
+    }
+
+    /// Set at each scrape, like the ledger's gauges.
+    pub fn set_reconciliation_pending(
+        &self,
+        pending: &std::collections::BTreeMap<(String, String), u64>,
+    ) {
+        self.reconciliation_pending.reset();
+        for ((queue, resource), n) in pending {
+            self.reconciliation_pending
+                .with_label_values(&[queue.as_str(), resource.as_str()])
+                .set(i64::try_from(*n).unwrap_or(i64::MAX));
         }
     }
 

@@ -24,7 +24,7 @@ its state from PostgreSQL.
 | Pause, drain | Operators pause a queue (no new leases), drain it (no new tasks), and resume it; each action is audited and counted. See [`QUEUE_CONTROLS.md`](QUEUE_CONTROLS.md) |
 | Retry policies | Per task and per block: first wait, multiplier, longest wait, attempts, and errors that are never retried; shown in task details with the next retry time. See [`RETRY_POLICY.md`](RETRY_POLICY.md) |
 | Labels, task list | Labels on a submit (`customer`, `batch`) find tasks again: `GET /v1/tasks` lists them by queue, state, label, idempotency key prefix and time, for 7 days after they finish. See [`TASK_LIST.md`](TASK_LIST.md) |
-| Side effects | A call to an outside system is recorded per business occurrence before it is made; one whose outcome is unknown is never repeated by itself. See [`EFFECTS.md`](EFFECTS.md) |
+| Side effects | A call to an outside system is recorded per business occurrence before it is made; one whose outcome is unknown is never repeated by itself. It is looked up by the resource's verifier, or the task waits in `needs_reconciliation` for someone to decide. See [`EFFECTS.md`](EFFECTS.md) |
 | Dead letters | A task that fails for good can be listed by queue, error and time, and replayed alone or in bulk; replays are linked to their original. See [`DEAD_LETTERS.md`](DEAD_LETTERS.md) |
 | Batch, outbox | `POST /v1/tasks:batch` submits up to 1,000 tasks at once. `lightkeel-relay` submits an outbox table that a service writes in its own transactions; `lightkeel-kafka-bridge` submits Kafka messages. See [`OUTBOX.md`](OUTBOX.md) |
 | Sync submit | `wait_ms` on submit: the call waits for the result (up to 30 s), else returns 202 with the current state |

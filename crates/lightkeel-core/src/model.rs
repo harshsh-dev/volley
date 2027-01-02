@@ -39,6 +39,10 @@ pub enum TaskState {
     /// Waiting for child tasks it spawned (see `Scheduler::await_children`). Holds no
     /// worker, lease or permit.
     Waiting,
+    /// Waiting for a person or a system to decide the unknown outcome of a call to an
+    /// outside system (see `Scheduler::reconcile`). Holds no worker, lease or permit; keeps
+    /// its concurrency key.
+    NeedsReconciliation,
     Succeeded,
     /// Failed permanently (non-retryable error, or attempts exhausted). Dead-lettered.
     Failed,
@@ -48,12 +52,13 @@ pub enum TaskState {
 }
 
 impl TaskState {
-    pub const ALL: [TaskState; 9] = [
+    pub const ALL: [TaskState; 10] = [
         TaskState::Queued,
         TaskState::Running,
         TaskState::RetryWait,
         TaskState::Sleeping,
         TaskState::Waiting,
+        TaskState::NeedsReconciliation,
         TaskState::Succeeded,
         TaskState::Failed,
         TaskState::Cancelled,
@@ -79,6 +84,7 @@ impl TaskState {
             TaskState::RetryWait => "retry_wait",
             TaskState::Sleeping => "sleeping",
             TaskState::Waiting => "waiting",
+            TaskState::NeedsReconciliation => "needs_reconciliation",
             TaskState::Succeeded => "succeeded",
             TaskState::Failed => "failed",
             TaskState::Cancelled => "cancelled",
@@ -123,6 +129,47 @@ pub struct QueueConfig {
     /// for work that is safe to run twice at once and needs the fastest retry.
     #[serde(skip_serializing_if = "is_false")]
     pub overlap_attempts: bool,
+    /// This queue's handler verifies the calls to `resource` whose outcome is unknown. See
+    /// [`Verifies`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verifies: Option<Verifies>,
+}
+
+/// How a verifier looks up calls whose outcome is unknown. Its queue gets one task per
+/// such call, with the payload `{"resource", "key", "task_id", "sending_at_ms"}`; the handler
+/// answers `{"state": "confirmed", "outcome": ...}`, `{"state": "rejected"}` (it did not take
+/// effect: the call is made again) or `{"state": "unknown"}` (look again later).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Verifies {
+    /// The resource of the ledger whose calls it looks up.
+    pub resource: String,
+    /// Wait before the second look; each wait after is 5 times longer, up to `max_backoff_ms`.
+    pub first_backoff_ms: u64,
+    pub max_backoff_ms: u64,
+    /// Looks at most, the first included.
+    pub max_attempts: u32,
+    /// Gives up this long after it started: the call then needs reconciliation.
+    pub verify_within_ms: u64,
+}
+
+impl Default for Verifies {
+    fn default() -> Self {
+        Self {
+            resource: String::new(),
+            first_backoff_ms: 60_000,
+            max_backoff_ms: 2 * 60 * 60 * 1000,
+            max_attempts: 10,
+            verify_within_ms: 24 * 60 * 60 * 1000,
+        }
+    }
+}
+
+/// The call whose unknown outcome an execution waits for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectWait {
+    pub resource: String,
+    pub key: String,
 }
 
 /// Default for [`QueueConfig::idempotency_ttl_ms`]: 7 days.
@@ -144,6 +191,7 @@ impl Default for QueueConfig {
             paused: false,
             reject_submits: false,
             overlap_attempts: false,
+            verifies: None,
         }
     }
 }
@@ -395,6 +443,9 @@ pub struct TaskView {
     /// The signal a sleeping execution waits for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awaiting_signal: Option<String>,
+    /// The call whose unknown outcome it waits for: verified, or to be reconciled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting_effect: Option<EffectWait>,
     /// Its submitter's labels.
     #[serde(default, skip_serializing_if = "Labels::is_empty")]
     pub labels: Labels,
@@ -450,6 +501,7 @@ impl KeyRecord {
             children: Vec::new(),
             signals: Vec::new(),
             awaiting_signal: None,
+            awaiting_effect: None,
             labels: Labels::new(),
         }
     }
@@ -544,6 +596,9 @@ pub struct QueueStats {
     /// Waiting for a timer: a delayed start or a durable sleep.
     #[serde(default)]
     pub sleeping: usize,
+    /// Waiting for a decision on the unknown outcome of a call.
+    #[serde(default)]
+    pub needs_reconciliation: usize,
     /// Waiting in the store, not in memory: loaded as the tasks ahead of them start.
     #[serde(default)]
     pub paged: u64,
@@ -565,6 +620,8 @@ pub enum QueueAction {
     Drain,
     /// Hand out tasks and accept new ones again.
     Resume,
+    /// Decide the unknown outcome of a call that a task of the queue waits for.
+    Reconcile,
 }
 
 impl QueueAction {
@@ -573,6 +630,7 @@ impl QueueAction {
             Self::Pause => "pause",
             Self::Drain => "drain",
             Self::Resume => "resume",
+            Self::Reconcile => "reconcile",
         }
     }
 }
@@ -648,6 +706,9 @@ pub struct TaskRecord {
     /// After a timeout: the attempt that has to stop before the retry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopping: Option<Stopping>,
+    /// The call whose unknown outcome it waits for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting_effect: Option<EffectWait>,
 }
 
 /// An attempt that timed out and may still run on its worker: the retry waits until it has

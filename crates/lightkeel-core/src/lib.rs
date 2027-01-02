@@ -12,7 +12,10 @@ pub mod scheduler;
 pub mod signal;
 mod validate;
 
-pub use effect::{EffectBegun, EffectOutcome, EffectRecord, EffectState, EffectStats};
+pub use effect::{
+    EffectAwaitAck, EffectBegun, EffectOutcome, EffectRecord, EffectState, EffectStats,
+    ReconcileRequest, Verdict,
+};
 pub use error::Error;
 pub use model::*;
 pub use plan::{BlockSpec, BlockState, Join, NodeStatus, OnFailure, ParallelSpec, Step};
@@ -45,6 +48,8 @@ mod property_tests;
 mod queue_control_tests;
 #[cfg(test)]
 mod rate_tests;
+#[cfg(test)]
+mod reconcile_tests;
 #[cfg(test)]
 mod retry_policy_tests;
 #[cfg(test)]

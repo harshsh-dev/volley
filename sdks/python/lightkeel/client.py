@@ -83,6 +83,8 @@ class Task:
     next_retry_at_ms: Optional[int] = None
     #: The name of the signal it waits for, if it does.
     awaiting_signal: Optional[str] = None
+    #: The call whose unknown outcome it waits for (``resource`` and ``key``), if it does.
+    awaiting_effect: Optional[Dict[str, str]] = None
     #: Its labels, see :meth:`Client.submit`.
     labels: Dict[str, str] = field(default_factory=dict)
 
@@ -105,6 +107,7 @@ class Task:
             retry=v.get("retry"),
             next_retry_at_ms=v.get("next_retry_at_ms"),
             awaiting_signal=v.get("awaiting_signal"),
+            awaiting_effect=v.get("awaiting_effect"),
             labels=v.get("labels") or {},
         )
 
@@ -258,8 +261,16 @@ class Client:
 
     def configure_queue(self, name: str, **config: Any) -> Dict[str, Any]:
         """Creates or replaces a queue's settings: ``max_running``, ``max_per_key``,
-        ``lease_ms``, ``max_attempts``, ``retry_backoff_ms``, ``idempotency_ttl_ms`` and
-        ``overlap_attempts``. What is left out gets its default.
+        ``lease_ms``, ``max_attempts``, ``retry_backoff_ms``, ``idempotency_ttl_ms``,
+        ``overlap_attempts`` and ``verifies``. What is left out gets its default.
+
+        ``verifies={"resource": "payments"}`` makes the queue's handler the verifier of the
+        calls to ``payments`` whose outcome is unknown: it gets ``{"resource", "key",
+        "task_id", "sending_at_ms"}`` and answers ``{"state": "confirmed", "outcome": ...}``,
+        ``{"state": "rejected"}`` (it did not take effect: it is sent again) or ``{"state":
+        "unknown"}`` (looked up again later). Also ``first_backoff_ms`` (1 min, then 5 times
+        longer each time), ``max_backoff_ms`` (2 h), ``max_attempts`` (10) and
+        ``verify_within_ms`` (1 day); then the call needs reconciliation.
 
         ``overlap_attempts=True`` lets a retry start while the attempt before it may still
         run. By default a retry waits until its worker says the attempt stopped, or its
@@ -469,6 +480,27 @@ class Client:
 
     def cancel(self, task_id: str) -> Task:
         return Task._of(self._call("POST", f"/v1/tasks/{quote(task_id, safe='')}/cancel"))
+
+    def reconcile(
+        self,
+        task_id: str,
+        outcome: str,
+        value: Any = None,
+        *,
+        actor: str,
+        reason: Optional[str] = None,
+    ) -> Task:
+        """Decides the unknown outcome of the call that the task waits for, and wakes every
+        execution that waits for it. ``outcome`` is ``"confirmed"`` (it took effect; ``value``
+        is saved and returned to the handler) or ``"rejected"`` (it did not: the call is made
+        again, under the same key). ``actor`` and ``reason`` go to the audit log. A task that
+        waits for no call gets an :class:`ApiError` (``effect_conflict``)."""
+        body: Dict[str, Any] = {"outcome": outcome, "actor": actor}
+        if value is not None:
+            body["value"] = value
+        if reason is not None:
+            body["reason"] = reason
+        return Task._of(self._call("POST", f"/v1/tasks/{quote(task_id, safe='')}/reconcile", body))
 
     def signal(self, task_id: str, name: str, payload: Any = None, *, id: str) -> bool:
         """Sends the signal ``name`` to a task: one with a plan (for all of its blocks), or

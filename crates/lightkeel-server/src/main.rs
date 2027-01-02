@@ -239,6 +239,7 @@ async fn lead(
     for effect in snapshot.effects {
         sched.restore_effect(effect);
     }
+    sched.resume_effect_waits(Instant::now());
     let schedules = snapshot.schedules.len();
     for (name, schedule) in snapshot.schedules {
         sched.restore_schedule(name, schedule);

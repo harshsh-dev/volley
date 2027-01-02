@@ -125,7 +125,9 @@ let paid = ctx
     .await?;
 ```
 
-See [side effects](../../docs/EFFECTS.md).
+If the outcome of a call is unknown, the task waits, holding no worker, until the resource's
+verifier looks it up or someone decides it with `client.reconcile`. See
+[side effects](../../docs/EFFECTS.md).
 
 ## Rate limits
 

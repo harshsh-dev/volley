@@ -616,6 +616,43 @@ impl Client {
         self.send::<serde_json::Value>(req).await.map(|_| ())
     }
 
+    pub(crate) async fn effect_await(
+        &self,
+        id: TaskId,
+        lease_token: u64,
+        resource: &str,
+        key: &str,
+    ) -> Result<lightkeel_core::EffectAwaitAck, ClientError> {
+        let req = self
+            .http
+            .post(self.url(&format!("/v1/tasks/{id}/effects/await")))
+            .json(&serde_json::json!({
+                "lease_token": lease_token, "resource": resource, "key": key,
+            }));
+        Ok(self.send(req).await?.1)
+    }
+
+    /// Decides the unknown outcome of the call that task `id` waits for, as `actor` (kept in
+    /// the audit log with `req.reason`). `Confirmed` gives every execution that waits for the
+    /// call the value; `Rejected` (it did not take effect) lets the call be made again,
+    /// under the same key. Fails with `effect_conflict` if the task waits for no call.
+    pub async fn reconcile(
+        &self,
+        id: TaskId,
+        req: &lightkeel_core::ReconcileRequest,
+        actor: &str,
+    ) -> Result<TaskView, ClientError> {
+        let mut body = serde_json::to_value(req).unwrap_or_default();
+        if let Some(body) = body.as_object_mut() {
+            body.insert("actor".into(), serde_json::Value::from(actor));
+        }
+        let req = self
+            .http
+            .post(self.url(&format!("/v1/tasks/{id}/reconcile")))
+            .json(&body);
+        Ok(self.send(req).await?.1)
+    }
+
     /// One entry of the side-effect ledger, if there is one.
     pub async fn effect(
         &self,

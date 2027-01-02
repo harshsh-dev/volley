@@ -68,6 +68,12 @@ public final class Task {
         return at == null || at.isNull() ? null : at.asLong();
     }
 
+    /** The call whose unknown outcome it waits for ({@code resource} and {@code key}), or null. */
+    public JsonNode awaitingEffect() {
+        JsonNode w = json.get("awaiting_effect");
+        return w == null || w.isNull() ? null : w;
+    }
+
     /** The name of the signal it waits for, or null. */
     public String awaitingSignal() {
         return json.path("awaiting_signal").asText(null);

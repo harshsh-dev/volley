@@ -203,6 +203,19 @@ async fn finished(client: &Client, req: &SubmitRequest) -> TaskView {
     }
 }
 
+/// Waits until task `id` is in `state`.
+async fn until_state(client: &Client, id: lightkeel_sdk::TaskId, state: TaskState) -> TaskView {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let v = client.get(id).await.unwrap();
+        if v.state == state {
+            return v;
+        }
+        assert!(Instant::now() < until, "not {state:?}: {v:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 async fn ledger_state(client: &Client, key: &str) -> Option<EffectState> {
     client
         .effect("payments", key)
@@ -269,28 +282,29 @@ async fn a_connection_that_never_opened_counts_as_not_sent() {
 async fn a_call_that_timed_out_after_sending_is_never_repeated() {
     let (client, base, queue) = setup().await;
     let (bank, url) = bank().await;
-    // It hangs on the first attempt; the next would succeed, but must not be made.
+    // It hangs on the first attempt; the next would succeed, but must not be made. With no
+    // verifier for "payments", the task waits for a decision.
     let steps = [format!("{url}/hang"), format!("{url}/pay")];
     let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
-    let done = finished(&client, &pay(&queue, "order-4", &steps)).await;
-    assert_eq!(done.state, TaskState::Failed);
-    assert_eq!(done.attempt, 1, "not retried");
-    let error = done.error.unwrap();
-    assert!(error.contains("no known outcome"), "{error}");
-    assert!(error.contains("timed out"), "{error}");
+    let task = client
+        .submit(&pay(&queue, "order-4", &steps))
+        .await
+        .unwrap();
+    let waiting = until_state(&client, task.id, TaskState::NeedsReconciliation).await;
+    assert_eq!(waiting.attempt, 1, "not retried");
+    assert_eq!(waiting.awaiting_effect.unwrap().key, "order-4");
     assert_eq!(bank.calls("order-4"), 1);
     assert_eq!(
         ledger_state(&client, "order-4").await,
         Some(EffectState::SentUnknown)
     );
 
-    // Nor by another task for the same order.
-    let other = finished(&client, &pay(&queue, "order-4", &[&format!("{url}/pay")])).await;
-    assert_eq!(other.state, TaskState::Failed);
-    assert!(
-        other.error.unwrap().contains(&done.id.to_string()),
-        "names the sender"
-    );
+    // Nor by another task for the same order: it waits for the same decision.
+    let other = client
+        .submit(&pay(&queue, "order-4", &[&format!("{url}/pay")]))
+        .await
+        .unwrap();
+    until_state(&client, other.id, TaskState::NeedsReconciliation).await;
     assert_eq!(bank.calls("order-4"), 1);
 
     // Listed for someone to look at.
@@ -319,9 +333,14 @@ async fn a_call_that_timed_out_after_sending_is_never_repeated() {
         r#"lightkeel_effects_total{resource="payments",state="sent_unknown"} 1"#,
         r#"lightkeel_effects{resource="payments",state="sent_unknown"} 1"#,
         r#"lightkeel_effect_oldest_unknown_seconds{resource="payments"}"#,
+        &format!(r#"lightkeel_reconciliation_pending{{queue="{queue}",resource="payments"}} 2"#),
     ] {
         assert!(metrics.contains(line), "{line} is missing from the metrics");
     }
+    for id in [task.id, other.id] {
+        client.cancel(id).await.unwrap();
+    }
+    assert_eq!(bank.calls("order-4"), 1);
 }
 
 #[tokio::test]
@@ -371,11 +390,10 @@ async fn a_deadline_while_sending_leaves_the_outcome_unknown() {
         timeout_ms: Some(200),
         ..pay(&queue, "order-7", &["stuck", &format!("{url}/pay")])
     };
-    let done = finished(&client, &req).await;
-    assert_eq!(done.state, TaskState::Failed);
-    assert!(done.error.unwrap().contains("no known outcome"));
+    let task = client.submit(&req).await.unwrap();
+    let waiting = until_state(&client, task.id, TaskState::NeedsReconciliation).await;
     assert_eq!(
-        done.attempt, 2,
+        waiting.attempt, 2,
         "the retry found the outcome unknown and did not call"
     );
     assert_eq!(bank.calls("order-7"), 0);
@@ -408,8 +426,11 @@ async fn a_cancel_after_sending_leaves_the_outcome_unknown() {
         ledger_state(&client, "order-8").await,
         Some(EffectState::SentUnknown)
     );
-    // A new task for the order does not pay it.
-    let again = finished(&client, &pay(&queue, "order-8", &[&format!("{url}/pay")])).await;
-    assert_eq!(again.state, TaskState::Failed);
+    // A new task for the order does not pay it: it waits for a decision.
+    let again = client
+        .submit(&pay(&queue, "order-8", &[&format!("{url}/pay")]))
+        .await
+        .unwrap();
+    until_state(&client, again.id, TaskState::NeedsReconciliation).await;
     assert_eq!(bank.calls("order-8"), 0);
 }
