@@ -5,12 +5,9 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Optional, Union
+from typing import Any, Callable, NamedTuple, Optional, Union
 
 from .client import ApiError, OrchestratorError
-
-if TYPE_CHECKING:
-    from .worker import Context
 
 log = logging.getLogger("lightkeel.effect")
 
@@ -50,7 +47,7 @@ class EffectResult(NamedTuple):
 class EffectCall:
     """Handed to the function that makes the call: tells the ledger when the request goes out."""
 
-    def __init__(self, ctx: Context, resource: str, key: str):
+    def __init__(self, ctx: Any, resource: str, key: str):
         self._ctx = ctx
         self.resource = resource
         #: The occurrence the call is for.
@@ -79,7 +76,7 @@ class EffectCall:
         self._not_sent = True
 
 
-def run_effect(ctx: Context, resource: str, key: str, fn: Callable[[EffectCall], Decided]) -> EffectResult:
+def run_effect(ctx: Any, resource: str, key: str, fn: Callable[[EffectCall], Decided]) -> EffectResult:
     """See :meth:`Context.effect`."""
     from .worker import FatalError, LeaseLost
 
@@ -121,7 +118,7 @@ def run_effect(ctx: Context, resource: str, key: str, fn: Callable[[EffectCall],
     return EffectResult(state, decided.value)
 
 
-def _record(ctx: Context, resource: str, key: str, state: str, value: Optional[Any]) -> None:
+def _record(ctx: Any, resource: str, key: str, state: str, value: Optional[Any]) -> None:
     """Saves the outcome. Tried a few times: without it the entry stays sent_unknown, which
     is safe but needs someone to look at it."""
     backoff = 0.1

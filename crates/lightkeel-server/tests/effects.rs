@@ -320,7 +320,7 @@ async fn a_call_that_timed_out_after_sending_is_never_repeated() {
         r#"lightkeel_effects{resource="payments",state="sent_unknown"} 1"#,
         r#"lightkeel_effect_oldest_unknown_seconds{resource="payments"}"#,
     ] {
-        assert!(metrics.contains(line), "{line} in\n{metrics}");
+        assert!(metrics.contains(line), "{line} is missing from the metrics");
     }
 }
 
