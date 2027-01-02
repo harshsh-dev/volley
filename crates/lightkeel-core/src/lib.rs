@@ -1,6 +1,7 @@
 //! Core domain of Lightkeel, the task orchestrator: task model and scheduler state machine.
 //! No I/O and no async runtime, so it can be tested deterministically.
 
+pub mod effect;
 pub mod error;
 pub mod model;
 mod packed;
@@ -11,6 +12,7 @@ pub mod scheduler;
 pub mod signal;
 mod validate;
 
+pub use effect::{EffectBegun, EffectOutcome, EffectRecord, EffectState, EffectStats};
 pub use error::Error;
 pub use model::*;
 pub use plan::{BlockSpec, BlockState, Join, NodeStatus, OnFailure, ParallelSpec, Step};
@@ -27,6 +29,8 @@ pub use validate::label_name;
 mod dead_letter_tests;
 #[cfg(test)]
 mod deadline_tests;
+#[cfg(test)]
+mod effect_tests;
 #[cfg(test)]
 mod fanout_tests;
 #[cfg(test)]

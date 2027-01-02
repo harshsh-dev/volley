@@ -166,6 +166,12 @@ pub fn log(event: &Event) {
             confirmed = *confirmed,
             "the attempt that timed out has stopped; its retry may start"
         ),
+        Event::Effect { resource, state } => tracing::info!(
+            target: TARGET,
+            resource = resource.as_str(),
+            state = state.as_str(),
+            "side effect recorded"
+        ),
         Event::LeaseExpired { run, queue } => activity!(
             warn,
             run,

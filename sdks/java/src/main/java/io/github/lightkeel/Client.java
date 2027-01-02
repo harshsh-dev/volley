@@ -164,6 +164,22 @@ public final class Client {
     }
 
     /**
+     * One entry of the side-effect ledger, if there is one: {@code state} ({@code not_sent},
+     * {@code sent_unknown}, {@code confirmed}, {@code rejected}), {@code task_id}, {@code outcome}
+     * and times.
+     */
+    public java.util.Optional<JsonNode> effect(String resource, String key) {
+        try {
+            return java.util.Optional.of(call("GET", "/v1/effects/" + encode(resource) + "/" + encode(key), null, null));
+        } catch (ApiException e) {
+            if (e.status() == 404) {
+                return java.util.Optional.empty();
+            }
+            throw e;
+        }
+    }
+
+    /**
      * Tasks that match {@code filter}, newest first. Pass the page's {@link TaskPage#next} to
      * {@link TaskFilter#after} for the next page. Finished tasks stay listed for the server's
      * {@code TASK_LIST_RETENTION_SECS} (7 days by default).

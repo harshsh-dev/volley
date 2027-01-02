@@ -12,6 +12,7 @@ from .client import (
     TaskTimeout,
     TransportError,
 )
+from .effect import Confirmed, EffectCall, EffectResult, NotSent, Rejected
 from .plan import block, parallel, retry_policy, sequence
 from .worker import CALL_MARGIN, Context, FailedBlock, Failure, FatalError, LeaseLost, Sleeping, Worker
 
@@ -19,12 +20,17 @@ __all__ = [
     "CALL_MARGIN",
     "ApiError",
     "Client",
+    "Confirmed",
     "Context",
+    "EffectCall",
+    "EffectResult",
     "FailedBlock",
     "Failure",
     "FatalError",
     "LeaseLost",
+    "NotSent",
     "OrchestratorError",
+    "Rejected",
     "Signal",
     "Sleeping",
     "Task",

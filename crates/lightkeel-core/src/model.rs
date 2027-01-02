@@ -1067,6 +1067,10 @@ pub enum Change {
     DeadLetter(Box<DeadLetter>),
     /// An operator acted on a queue.
     Audit(Box<AuditEntry>),
+    /// An entry of the side-effect ledger was made or changed.
+    UpsertEffect(Box<crate::effect::EffectRecord>),
+    /// An entry of the side-effect ledger expired: (resource, key).
+    DeleteEffect(String, String),
     /// A task for `GET /v1/tasks` to list: written when the task is created, and again
     /// with its final state when it is removed. In between, the list reads its state from
     /// the task itself, so running and finishing it write nothing more.

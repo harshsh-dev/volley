@@ -49,17 +49,17 @@ pub struct TaskContext {
     /// strictly larger for every new lease, so a system that remembers the largest token
     /// it has seen can reject writes from a stale worker.
     pub fencing_token: u64,
-    checkpoints: HashMap<String, Value>,
+    pub(crate) checkpoints: HashMap<String, Value>,
     /// Children spawned per group by this run of the handler: where its next spawn starts.
     spawned: HashMap<String, u32>,
-    client: Client,
+    pub(crate) client: Client,
     cancel: watch::Receiver<bool>,
     /// When the attempt times out, on this worker's clock.
     deadline: Option<tokio::time::Instant>,
     /// Threads for [`TaskContext::run_blocking`], shared by the worker's executions.
     blocking: Arc<Semaphore>,
     /// For [`TaskContext::send`]: separate from the orchestrator's client.
-    calls: reqwest::Client,
+    pub(crate) calls: reqwest::Client,
 }
 
 impl TaskContext {
@@ -470,16 +470,7 @@ impl TaskContext {
     /// than the time left, less [`CALL_MARGIN`], so the call ends before the attempt does.
     /// Fails, without making the call, when less than the margin is left.
     pub fn timeout_for(&self, own: Duration) -> Result<Duration, HandlerError> {
-        let Some(left) = self.remaining() else {
-            return Ok(own);
-        };
-        match left.checked_sub(CALL_MARGIN) {
-            Some(usable) if !usable.is_zero() => Ok(own.min(usable)),
-            _ => Err(HandlerError::retryable(format!(
-                "not enough time left in the attempt for the call: {} ms",
-                left.as_millis()
-            ))),
-        }
+        timeout_within(self.deadline, own)
     }
 
     /// The HTTP client for outside calls, to build requests for [`Self::send`]:
@@ -561,7 +552,11 @@ pub struct HandlerError {
 }
 
 impl HandlerError {
-    fn lease_lost() -> Self {
+    pub(crate) fn lease_is_lost(&self) -> bool {
+        self.lease_lost
+    }
+
+    pub(crate) fn lease_lost() -> Self {
         Self {
             lease_lost: true,
             ..Self::retryable("lease lost")
@@ -600,7 +595,25 @@ impl HandlerError {
     }
 }
 
-fn call_failure(target: &str, timeout: Duration, e: &reqwest::Error) -> String {
+/// See [`TaskContext::timeout_for`].
+pub(crate) fn timeout_within(
+    deadline: Option<tokio::time::Instant>,
+    own: Duration,
+) -> Result<Duration, HandlerError> {
+    let Some(left) = deadline.map(|d| d.saturating_duration_since(tokio::time::Instant::now()))
+    else {
+        return Ok(own);
+    };
+    match left.checked_sub(CALL_MARGIN) {
+        Some(usable) if !usable.is_zero() => Ok(own.min(usable)),
+        _ => Err(HandlerError::retryable(format!(
+            "not enough time left in the attempt for the call: {} ms",
+            left.as_millis()
+        ))),
+    }
+}
+
+pub(crate) fn call_failure(target: &str, timeout: Duration, e: &reqwest::Error) -> String {
     let what = if e.is_timeout() {
         format!("timed out after {} ms", timeout.as_millis())
     } else if e.is_connect() {

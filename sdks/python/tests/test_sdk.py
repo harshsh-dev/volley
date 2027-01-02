@@ -8,7 +8,7 @@ import unittest
 import uuid
 
 from lightkeel import (
-    CALL_MARGIN, ApiError, Client, Context, FatalError, Signal, TaskFailed, TaskTimeout, TransportError, Worker, block, parallel, retry_policy,
+    CALL_MARGIN, ApiError, Client, Confirmed, Context, FatalError, Signal, TaskFailed, TaskTimeout, TransportError, Worker, block, parallel, retry_policy,
     sequence,
 )
 
@@ -681,6 +681,137 @@ class SignalOutcomeTest(unittest.TestCase):
         ]
         for other in others:
             self.assertEqual(_signal_outcome(other), (False, None), other)
+
+
+class _Bank:
+    """A payment system on 127.0.0.1: counts requests per key. ``/pay/<key>`` answers 201,
+    ``/hang/<key>`` not before 5 s."""
+
+    def __init__(self):
+        import http.server
+
+        calls = self.calls = {}
+        lock = threading.Lock()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                _, how, key = self.path.split("/", 2)
+                with lock:
+                    calls[key] = calls.get(key, 0) + 1
+                if how == "hang":
+                    time.sleep(5)
+                    return
+                answer = f"paid {key}".encode()
+                self.send_response(201)
+                self.send_header("content-length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def count(self, key):
+        return self.calls.get(key, 0)
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def _closed_url():
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return f"http://127.0.0.1:{s.getsockname()[1]}"
+
+
+@unittest.skipUnless(os.environ.get("ORCH_URL"), "needs ORCH_URL")
+class EffectTest(unittest.TestCase):
+    """Calls to an outside system through ``ctx.effect``: made once per occurrence."""
+
+    def setUp(self):
+        self.client = Client.from_env()
+        self.queue = f"py-{uuid.uuid4().hex[:12]}"
+        self.client.configure_queue(self.queue, retry_backoff_ms=10, lease_ms=2000, max_attempts=3)
+        self.worker = Worker(self.client, self.queue, concurrency=4)
+        self.bank = _Bank()
+        self.addCleanup(self.client.close)
+        self.addCleanup(self.worker.stop)
+        self.addCleanup(self.bank.close)
+
+    def pay_through(self, *targets):
+        """Per attempt: a URL to pay through, or "fail" to fail before sending."""
+        import urllib.error
+        import urllib.request
+
+        @self.worker.on(self.queue)
+        def pay(ctx):
+            target = targets[min(ctx.attempt, len(targets)) - 1]
+
+            def call_bank(call):
+                if target == "fail":
+                    raise RuntimeError("validation service down")
+                call.sending()
+                try:
+                    with urllib.request.urlopen(
+                        urllib.request.Request(f"{target}/{call.key}", data=b"", method="POST"), timeout=0.3
+                    ) as resp:
+                        return Confirmed(resp.read().decode())
+                except urllib.error.URLError as err:
+                    if isinstance(err.reason, ConnectionRefusedError):
+                        call.not_sent()
+                    raise
+
+            got = ctx.effect("payments", ctx.input, call_bank)
+            return {"state": got.state, "value": got.value}
+
+        self.worker.start()
+
+    def key(self):
+        return f"order-{uuid.uuid4().hex[:12]}"
+
+    def test_a_confirmed_call_is_made_once_for_all_tasks_of_its_occurrence(self):
+        self.pay_through(f"{self.bank.url}/pay")
+        key = self.key()
+        first = self.client.run(self.queue, key)
+        self.assertEqual(first.result, {"state": "confirmed", "value": f"paid {key}"})
+        self.assertEqual(self.client.run(self.queue, key).result, first.result)
+        self.assertEqual(self.bank.count(key), 1)
+        entry = self.client.effect("payments", key)
+        self.assertEqual((entry["state"], entry["task_id"]), ("confirmed", first.id))
+        self.assertIsNone(self.client.effect("payments", "never"))
+
+    def test_a_failure_before_sending_is_retried_and_pays_once(self):
+        self.pay_through("fail", f"{self.bank.url}/pay")
+        key = self.key()
+        task = self.client.run(self.queue, key)
+        self.assertEqual((task.attempt, self.bank.count(key)), (2, 1))
+
+    def test_a_connection_that_never_opened_counts_as_not_sent(self):
+        self.pay_through(f"{_closed_url()}/pay", f"{self.bank.url}/pay")
+        key = self.key()
+        task = self.client.run(self.queue, key)
+        self.assertEqual((task.attempt, self.bank.count(key)), (2, 1))
+
+    def test_a_call_that_timed_out_after_sending_is_never_repeated(self):
+        self.pay_through(f"{self.bank.url}/hang", f"{self.bank.url}/pay")
+        key = self.key()
+        with self.assertRaises(TaskFailed) as failed:
+            self.client.run(self.queue, key, timeout=10)
+        task = failed.exception.task
+        self.assertEqual(task.attempt, 1)
+        self.assertIn("no known outcome", task.error)
+        self.assertEqual(self.client.effect("payments", key)["state"], "sent_unknown")
+        with self.assertRaises(TaskFailed) as other:
+            self.client.run(self.queue, key, timeout=10)
+        self.assertIn(task.id, other.exception.task.error)
+        self.assertEqual(self.bank.count(key), 1)
 
 
 if __name__ == "__main__":

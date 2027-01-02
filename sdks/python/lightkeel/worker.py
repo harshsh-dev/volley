@@ -14,9 +14,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Union
 
 from .client import ApiError, Client, OrchestratorError, Signal
+
+if TYPE_CHECKING:
+    from .effect import EffectCall, EffectResult
 
 log = logging.getLogger("lightkeel")
 
@@ -325,6 +328,39 @@ class Context:
     def _time_out(self) -> None:
         self._timed_out = True
         self._stop.set()
+
+    def effect(self, resource: str, key: str, fn: Callable[["EffectCall"], Any]) -> "EffectResult":
+        """Makes a call to an outside system at most once for one business occurrence:
+        ``resource`` names the system (``"payments"``), ``key`` the occurrence
+        (``"order-123:2027-01"``), the same for every attempt and every task that is about it.
+
+        The call is recorded before ``fn(call)`` runs. ``fn`` calls ``call.sending()`` right
+        before the request goes out, and returns ``Confirmed(value)``, ``Rejected(value)`` or
+        ``NotSent()``::
+
+            def pay(call):
+                call.sending()
+                try:
+                    resp = requests.post(url, timeout=ctx.timeout_for(10))
+                except requests.ConnectionError:
+                    call.not_sent()  # could not connect: nothing went out
+                    raise
+                return Confirmed(resp.json()) if resp.ok else Rejected(resp.status_code)
+
+            result = ctx.effect("payments", f"order-{order}", pay)
+
+        - An exception before ``sending()`` leaves the call not sent: the retry calls again.
+        - After ``sending()``, an exception, a deadline or a crash leaves the outcome unknown,
+          and it is never called again by itself: this raises :class:`FatalError` then, and
+          in every later attempt or task for the same occurrence.
+        - Once confirmed or rejected, ``fn`` is not run again: later attempts and tasks get
+          the saved :class:`EffectResult`.
+
+        While another execution may be sending the same occurrence, this raises an
+        :class:`ApiError` (``effect_busy``), which is retried."""
+        from .effect import run_effect
+
+        return run_effect(self, resource, key, fn)
 
     def _stopped(self) -> None:
         """Tells the orchestrator that this attempt has stopped without an outcome. Best

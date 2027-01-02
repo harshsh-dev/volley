@@ -246,6 +246,123 @@ public final class Context {
     }
 
     /**
+     * Makes a call to an outside system at most once for one business occurrence: {@code resource}
+     * names the system ({@code "payments"}), {@code key} the occurrence ({@code "order-123:2027-01"}),
+     * the same for every attempt and every task that is about it.
+     *
+     * <pre>{@code
+     * EffectResult paid = ctx.effect("payments", "order-" + order, call -> {
+     *     HttpResponse<String> resp = call.send(request, Duration.ofSeconds(10), BodyHandlers.ofString());
+     *     return resp.statusCode() < 300 ? Decided.confirmed(resp.body()) : Decided.rejected(resp.statusCode());
+     * });
+     * }</pre>
+     *
+     * <p>The call is recorded before {@code fn} runs. {@code fn} calls {@link EffectCall#sending}
+     * (or uses {@link EffectCall#send}) right before the request goes out.
+     *
+     * <ul>
+     *   <li>An exception before {@code sending()} leaves the call not sent: the retry calls again.
+     *   <li>After {@code sending()}, an exception, a deadline or a crash leaves the outcome unknown,
+     *       and it is never called again by itself: this throws {@link FatalException} then, and in
+     *       every later attempt or task for the same occurrence.
+     *   <li>Once confirmed or rejected, {@code fn} is not run again: later attempts and tasks get
+     *       the saved result.
+     * </ul>
+     *
+     * <p>While another execution may be sending the same occurrence, this throws an {@link
+     * ApiException} ({@code effect_busy}), which is retried.
+     */
+    public EffectResult effect(String resource, String key, EffectFunction fn) throws Exception {
+        ObjectNode body = client.mapper.createObjectNode().put("resource", resource).put("key", key);
+        JsonNode begun;
+        try {
+            begun = post("effects", body);
+        } catch (OrchestratorException e) {
+            if (e.leaseLost()) {
+                throw new LeaseLostException();
+            }
+            if (e.rejected() && !(e instanceof ApiException a && a.code().equals("effect_busy"))) {
+                throw new FatalException("effect " + resource + "/" + key + ": " + e.getMessage(), e);
+            }
+            throw e;
+        }
+        if (!begun.path("call").asBoolean()) {
+            String state = begun.path("state").asText();
+            if (state.equals(EffectResult.CONFIRMED) || state.equals(EffectResult.REJECTED)) {
+                return new EffectResult(state, begun.path("outcome"));
+            }
+            throw unknownEffect(resource, key,
+                    "sent by task " + begun.path("task_id").asText() + " with no known outcome", null);
+        }
+        EffectCall call = new EffectCall(this, resource, key);
+        Decided decided;
+        try {
+            decided = fn.call(call);
+        } catch (LeaseLostException e) {
+            throw e;
+        } catch (Exception e) {
+            if (!call.sent) {
+                throw e;
+            }
+            if (!call.notSent) {
+                throw unknownEffect(resource, key, e.toString(), e);
+            }
+            recordEffect(resource, key, "not_sent", null);
+            throw e;
+        }
+        if (decided == null) {
+            throw new FatalException("the function gave no outcome: return Decided.confirmed, rejected or notSent");
+        }
+        if (decided.state.equals("not_sent")) {
+            if (call.sent) {
+                recordEffect(resource, key, "not_sent", null);
+            }
+            throw new IllegalStateException("effect " + resource + "/" + key + " was not sent; the next attempt sends it");
+        }
+        JsonNode value = Json.write(client.mapper, decided.value, "the outcome of effect " + resource + "/" + key);
+        recordEffect(resource, key, decided.state, value);
+        return new EffectResult(decided.state, value);
+    }
+
+    /**
+     * Saves the outcome. Tried a few times: without it the entry stays sent_unknown, which is safe
+     * but needs someone to look at it.
+     */
+    private void recordEffect(String resource, String key, String state, JsonNode value) {
+        ObjectNode body = client.mapper.createObjectNode()
+                .put("resource", resource)
+                .put("key", key)
+                .put("state", state);
+        if (value != null) {
+            body.set("outcome", value);
+        }
+        long backoff = 100;
+        for (int tries = 1; ; tries++) {
+            try {
+                post("effects/outcome", body);
+                return;
+            } catch (OrchestratorException e) {
+                if (e.rejected() || tries == 5) {
+                    System.getLogger("lightkeel").log(System.Logger.Level.WARNING,
+                            "could not record the outcome of " + resource + "/" + key + "; it stays sent_unknown: " + e.getMessage());
+                    return;
+                }
+            }
+            Client.sleep(backoff);
+            backoff *= 2;
+        }
+    }
+
+    private static FatalException unknownEffect(String resource, String key, String why, Throwable cause) {
+        return new FatalException("effect " + resource + "/" + key + " may have gone out, with no known outcome ("
+                + why + "); it is not sent again until its outcome is known", cause);
+    }
+
+    com.fasterxml.jackson.databind.ObjectMapper mapper() {
+        return client.mapper;
+    }
+
+    /**
      * Sleeps durably, holding no worker: the orchestrator ends this attempt and runs the handler
      * again from the start once the time is up, also across restarts of the orchestrator or the
      * worker. Throws {@link SleepingException}; let it pass.
