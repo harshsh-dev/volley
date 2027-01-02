@@ -251,11 +251,12 @@ impl TaskContext {
         }
     }
 
-    /// Waits for permission to call the rate-limited resource `name` once. Call it right
-    /// before each call. It returns at once if the resource limits task starts instead, so
-    /// the mode can be changed without changing handlers. The task keeps its worker slot
-    /// while it waits.
-    pub async fn acquire(&self, name: &str) -> Result<(), HandlerError> {
+    /// Waits for permission to call the resource `name` once (its rate, `max_in_flight` and
+    /// circuit, in `per_call` mode). Call it right before each call, and keep the permit
+    /// until the call is done: dropping it gives the slot back. It returns at once if the
+    /// resource limits task starts instead, so the mode can be changed without changing
+    /// handlers. The task keeps its worker slot while it waits.
+    pub async fn acquire(&self, name: &str) -> Result<Permit, HandlerError> {
         let mut backoff = Duration::from_millis(100);
         let mut tries = 0;
         loop {
@@ -264,9 +265,21 @@ impl TaskContext {
                     "cancelled while waiting for a rate limit",
                 ));
             }
-            match self.client.acquire(name, Duration::from_secs(5)).await {
-                Ok(true) => return Ok(()),
-                Ok(false) => tries = 0,
+            let holder = Some((self.id, self.fencing_token));
+            match self
+                .client
+                .acquire_for(name, Duration::from_secs(5), holder)
+                .await
+            {
+                Ok((true, permit)) => {
+                    return Ok(Permit {
+                        client: self.client.clone(),
+                        resource: name.to_owned(),
+                        task: self.id,
+                        permit,
+                    });
+                }
+                Ok((false, _)) => tries = 0,
                 Err(err) if err.is_rejected() => {
                     return Err(HandlerError::fatal(format!(
                         "acquiring {name} was rejected: {err}"
@@ -284,6 +297,34 @@ impl TaskContext {
                     backoff *= 2;
                 }
             }
+        }
+    }
+
+    /// Reports that a call to the downstream resource `name` went through, for its circuit
+    /// breaker. See [`Self::downstream_failed`].
+    pub async fn downstream_ok(&self, name: &str) {
+        self.report_downstream(name, true).await;
+    }
+
+    /// Reports that a call to the downstream resource `name` failed: an error or a timeout
+    /// of the other system, not a bad request of this one. When too many of a resource's
+    /// calls fail, its circuit opens and its tasks wait, using up no attempts, until a probe
+    /// goes through. A failed report is logged, not returned.
+    pub async fn downstream_failed(&self, name: &str) {
+        self.report_downstream(name, false).await;
+    }
+
+    async fn report_downstream(&self, name: &str, ok: bool) {
+        match self
+            .client
+            .report_downstream(self.id, self.fencing_token, name, ok)
+            .await
+        {
+            Ok(Some(lightkeel_core::CircuitState::Open)) if !ok => {
+                tracing::warn!(resource = name, "the circuit of the resource is open");
+            }
+            Ok(_) => {}
+            Err(err) => tracing::warn!(%err, resource = name, "reporting a call failed"),
         }
     }
 
@@ -1183,5 +1224,45 @@ mod tests {
             .unwrap_err();
         assert!(err.retryable && err.message.contains("panicked"), "{err:?}");
         assert_eq!(c.blocking.available_permits(), 1);
+    }
+}
+
+/// Permission to call a resource, from [`TaskContext::acquire`]. For a resource with
+/// `max_in_flight` it holds one of its slots: dropping it, or [`Permit::release`], gives the
+/// slot back. It is given back anyway when the task's lease ends.
+#[must_use = "the slot is given back when the permit is dropped: keep it until the call is done"]
+#[derive(Debug)]
+pub struct Permit {
+    client: Client,
+    resource: String,
+    task: TaskId,
+    permit: Option<u64>,
+}
+
+impl Permit {
+    /// Gives the slot back now, and waits until the orchestrator has it.
+    pub async fn release(mut self) {
+        if let Some(permit) = self.permit.take()
+            && let Err(err) = self.client.release(&self.resource, self.task, permit).await
+        {
+            tracing::warn!(%err, resource = %self.resource, "releasing a permit failed; it ends with the lease");
+        }
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let Some(permit) = self.permit.take() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return; // it ends with the lease
+        };
+        let (client, resource, task) = (self.client.clone(), self.resource.clone(), self.task);
+        runtime.spawn(async move {
+            if let Err(err) = client.release(&resource, task, permit).await {
+                tracing::warn!(%err, %resource, "releasing a permit failed; it ends with the lease");
+            }
+        });
     }
 }

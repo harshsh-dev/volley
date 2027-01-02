@@ -203,6 +203,24 @@ pub fn log(event: &Event) {
             ?outcome,
             "unknown outcome reconciled"
         ),
+        Event::Circuit { resource, state } => match state {
+            lightkeel_core::CircuitState::Open => tracing::warn!(
+                target: TARGET,
+                resource = resource.as_str(),
+                "circuit opened: too many calls failed; its tasks wait, using up no attempts"
+            ),
+            lightkeel_core::CircuitState::HalfOpen => tracing::info!(
+                target: TARGET,
+                resource = resource.as_str(),
+                "circuit half-open: one task probes the resource"
+            ),
+            lightkeel_core::CircuitState::Closed => tracing::info!(
+                target: TARGET,
+                resource = resource.as_str(),
+                "circuit closed: the probe went through"
+            ),
+        },
+        Event::ResourceFreed { .. } => {}
         Event::Effect { resource, state } => tracing::info!(
             target: TARGET,
             resource = resource.as_str(),

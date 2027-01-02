@@ -14,7 +14,7 @@ its state from PostgreSQL.
 
 | Concept | Meaning |
 | --- | --- |
-| Queue | Named stream of tasks with limits: `max_running`, `max_per_key`, `lease_ms`, `max_attempts`, `retry_backoff_ms`, `idempotency_ttl_ms`, `overlap_attempts` (see [one attempt at a time](BLOCKS.md#timeouts)), `rate_limit`, `resource` (see [rate limits](RATE_LIMITS.md)) |
+| Queue | Named stream of tasks with limits: `max_running`, `max_per_key`, `lease_ms`, `max_attempts`, `retry_backoff_ms`, `idempotency_ttl_ms`, `overlap_attempts` (see [one attempt at a time](BLOCKS.md#timeouts)), `rate_limit`, `resource` (see [rate limits, `max_in_flight` and circuit breakers](RATE_LIMITS.md)) |
 | Concurrency limit | At most `max_running` executions of a queue hold a permit at once; the rest wait in priority, then arrival order |
 | Concurrency key | Tasks with the same key run at most `max_per_key` at a time (1 = serial, in order); different keys run in parallel |
 | Lease | A worker holds a task for `lease_ms`, extended by heartbeats. An expired lease releases the permit and the task is retried (at-least-once). A retry starts only once the attempt before it has stopped |

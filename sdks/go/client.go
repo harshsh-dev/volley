@@ -281,6 +281,9 @@ type QueueConfig struct {
 	// Verifies makes this queue's handler the verifier of a resource's calls whose outcome
 	// is unknown.
 	Verifies *Verifies `json:"verifies,omitempty"`
+	// Resource names the downstream resource its tasks call: its rate limit, max_in_flight
+	// and circuit breaker then hold back the queue's task starts (PUT /v1/resources/{name}).
+	Resource string `json:"resource,omitempty"`
 }
 
 // ConfigureQueue creates a queue or replaces its settings.

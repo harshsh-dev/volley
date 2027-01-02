@@ -716,6 +716,10 @@ impl AppState {
                     wake_pollers = true;
                 }
                 Event::Signalled { woke, .. } => wake_pollers |= *woke > 0,
+                Event::ResourceFreed { .. } => wake_pollers = true,
+                Event::Circuit { state, .. } => {
+                    wake_pollers |= *state != lightkeel_core::CircuitState::Open;
+                }
                 Event::Started { .. }
                 | Event::Retrying { .. }
                 | Event::AttemptStopped { .. }

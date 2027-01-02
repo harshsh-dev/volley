@@ -866,5 +866,42 @@ class EffectTest(unittest.TestCase):
         self.assertEqual(len(asked), 4)
         self.assertEqual((asked[0]["resource"], asked[0]["key"], asked[0]["task_id"]), (self.queue, key, task.id))
 
+
+class DownstreamTest(unittest.TestCase):
+    """Calls reported for a resource's circuit breaker."""
+
+    def setUp(self):
+        self.client = Client.from_env()
+        self.queue = f"py-{uuid.uuid4().hex[:12]}"
+        self.resource = f"{self.queue}-bank"
+        self.addCleanup(self.client.close)
+
+    def test_failures_reported_by_a_handler_open_the_circuit_and_the_next_task_waits(self):
+        self.client.configure_resource(
+            self.resource, breaker={"failure_percent": 50, "min_calls": 2, "open_ms": 60000}
+        )
+        self.client.configure_queue(self.queue, resource=self.resource, lease_ms=2000, max_attempts=3)
+        worker = Worker(self.client, self.queue, concurrency=2)
+        self.addCleanup(worker.stop)
+
+        @worker.on(self.queue)
+        def pay(ctx):
+            ctx.downstream_ok(self.resource)
+            ctx.downstream_failed(self.resource)
+            ctx.downstream_failed(self.resource)
+            return "done"
+
+        worker.start()
+        self.assertEqual(self.client.run(self.queue, None, timeout=10).result, "done")
+        circuit = self.client.resource(self.resource)["circuit"]
+        # 1 of 2 failed opened it; a report while it is open counts for nothing.
+        self.assertEqual((circuit["state"], circuit["calls"], circuit["failed"]), ("open", 2, 1))
+        waiting = self.client.submit(self.queue, None)
+        time.sleep(0.3)
+        task = self.client.get(waiting.id)
+        self.assertEqual((task.state, task.attempt), ("queued", 0))
+        self.client.cancel(waiting.id)
+
+
 if __name__ == "__main__":
     unittest.main()

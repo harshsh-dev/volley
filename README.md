@@ -95,7 +95,7 @@ One run each, on one laptop. Method and caveats: [comparison](docs/COMPARISON.md
 ## Documentation
 
 [How it works](docs/CONCEPTS.md) · [Configuration](docs/CONFIGURATION.md) · [HTTP API](docs/API.md) ·
-[Workflows](docs/BLOCKS.md) · [Retries](docs/RETRY_POLICY.md) · [Rate limits](docs/RATE_LIMITS.md) ·
+[Workflows](docs/BLOCKS.md) · [Retries](docs/RETRY_POLICY.md) · [Rate limits and circuit breakers](docs/RATE_LIMITS.md) ·
 [Schedules](docs/SCHEDULES.md) · [Signals](docs/SIGNALS.md) · [Side effects](docs/EFFECTS.md) · [Queue controls](docs/QUEUE_CONTROLS.md) · [Dead letters](docs/DEAD_LETTERS.md) ·
 [Listing tasks](docs/TASK_LIST.md) ·
 [Batch, outbox and Kafka](docs/OUTBOX.md) · [Large backlogs](docs/PAGING.md) · [Failover](docs/FAILOVER.md) ·

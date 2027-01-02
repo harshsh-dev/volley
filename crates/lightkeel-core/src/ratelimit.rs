@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::circuit::BreakerConfig;
+
 /// Highest accepted `rate_per_sec` and `burst`.
 pub const MAX_RATE: u32 = 100_000;
 
@@ -39,13 +41,95 @@ pub enum LimitMode {
     PerCall,
 }
 
-/// A named downstream system that several queues may share.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Highest accepted `max_in_flight`.
+pub const MAX_IN_FLIGHT: u32 = 1_000_000;
+
+/// A named downstream system that several queues may share: how fast, how much at once,
+/// and when to stop calling it. On the wire its rate is flat: `rate_per_sec`, `burst`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "WireResource", into = "WireResource")]
 pub struct ResourceConfig {
-    #[serde(flatten)]
-    pub limit: RateLimit,
-    #[serde(default)]
+    /// Calls per second; none: no rate limit.
+    pub limit: Option<RateLimit>,
     pub mode: LimitMode,
+    /// Most tasks (`task_start`) or calls (`per_call`) at once, across every queue naming
+    /// it; none: no limit.
+    pub max_in_flight: Option<u32>,
+    /// When to stop calling it for a while; none: never.
+    pub breaker: Option<BreakerConfig>,
+}
+
+impl ResourceConfig {
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if let Some(limit) = self.limit {
+            let allowed = 1..=MAX_RATE;
+            if !allowed.contains(&limit.rate_per_sec) || !allowed.contains(&limit.burst) {
+                return Err(format!(
+                    "rate_per_sec and burst must be from 1 to {MAX_RATE}"
+                ));
+            }
+        }
+        if self
+            .max_in_flight
+            .is_some_and(|m| !(1..=MAX_IN_FLIGHT).contains(&m))
+        {
+            return Err(format!("max_in_flight must be from 1 to {MAX_IN_FLIGHT}"));
+        }
+        if let Some(b) = &self.breaker {
+            b.check()?;
+        }
+        if self.limit.is_none() && self.max_in_flight.is_none() && self.breaker.is_none() {
+            return Err("give a resource rate_per_sec, max_in_flight or a breaker".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireResource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rate_per_sec: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    burst: Option<u32>,
+    #[serde(default)]
+    mode: LimitMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_in_flight: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    breaker: Option<BreakerConfig>,
+}
+
+impl TryFrom<WireResource> for ResourceConfig {
+    type Error = String;
+
+    fn try_from(w: WireResource) -> Result<Self, String> {
+        let limit = match (w.rate_per_sec, w.burst) {
+            (Some(rate_per_sec), burst) => Some(RateLimit {
+                rate_per_sec,
+                burst: burst.unwrap_or(1),
+            }),
+            (None, Some(_)) => return Err("burst needs rate_per_sec".into()),
+            (None, None) => None,
+        };
+        Ok(Self {
+            limit,
+            mode: w.mode,
+            max_in_flight: w.max_in_flight,
+            breaker: w.breaker,
+        })
+    }
+}
+
+impl From<ResourceConfig> for WireResource {
+    fn from(c: ResourceConfig) -> Self {
+        Self {
+            rate_per_sec: c.limit.map(|l| l.rate_per_sec),
+            burst: c.limit.map(|l| l.burst),
+            mode: c.mode,
+            max_in_flight: c.max_in_flight,
+            breaker: c.breaker,
+        }
+    }
 }
 
 /// The state of one token bucket. Not persisted: after a restart it holds one token.

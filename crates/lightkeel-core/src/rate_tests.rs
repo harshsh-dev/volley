@@ -1,7 +1,8 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    Error, LimitMode, QueueAction, QueueConfig, RateLimit, ResourceConfig, Scheduler, SubmitRequest,
+    Error, Grant, LimitMode, QueueAction, QueueConfig, RateLimit, ResourceConfig, Scheduler,
+    SubmitRequest,
 };
 
 type TestResult = Result<(), Error>;
@@ -12,12 +13,21 @@ fn scheduler() -> Scheduler {
 
 fn resource(rate_per_sec: u32, mode: LimitMode) -> ResourceConfig {
     ResourceConfig {
-        limit: RateLimit {
+        limit: Some(RateLimit {
             rate_per_sec,
             burst: 1,
-        },
+        }),
         mode,
+        ..ResourceConfig::default()
     }
+}
+
+/// `None`: granted; otherwise how long to wait (zero: until something changes).
+fn acquire(s: &mut Scheduler, name: &str, now: Instant) -> Result<Option<Duration>, Error> {
+    Ok(match s.acquire(name, None, now)? {
+        Grant::Granted { .. } => None,
+        Grant::Wait(wait) => Some(wait.unwrap_or_default()),
+    })
 }
 
 fn queue_using(s: &mut Scheduler, queue: &str, name: &str) -> TestResult {
@@ -101,9 +111,12 @@ fn per_call_limits_calls_and_not_starts() -> TestResult {
     queue_using(&mut s, "q", "stripe")?;
     fill(&mut s, "q", 50, t0)?;
     assert_eq!(s.poll("q", 100, t0).len(), 50);
-    assert_eq!(s.acquire("stripe", t0)?, None);
-    assert!(s.acquire("stripe", t0)?.is_some());
-    assert_eq!(s.acquire("stripe", t0 + Duration::from_millis(101))?, None);
+    assert_eq!(acquire(&mut s, "stripe", t0)?, None);
+    assert!(acquire(&mut s, "stripe", t0)?.is_some());
+    assert_eq!(
+        acquire(&mut s, "stripe", t0 + Duration::from_millis(101))?,
+        None
+    );
     Ok(())
 }
 
@@ -112,10 +125,10 @@ fn an_idle_bucket_holds_no_more_than_its_burst() -> TestResult {
     let mut s = scheduler();
     let t0 = Instant::now();
     s.configure_resource("r", resource(100, LimitMode::PerCall))?;
-    assert_eq!(s.acquire("r", t0)?, None);
+    assert_eq!(acquire(&mut s, "r", t0)?, None);
     let later = t0 + Duration::from_secs(60);
-    assert_eq!(s.acquire("r", later)?, None);
-    assert!(s.acquire("r", later)?.is_some());
+    assert_eq!(acquire(&mut s, "r", later)?, None);
+    assert!(acquire(&mut s, "r", later)?.is_some());
     Ok(())
 }
 
@@ -127,7 +140,7 @@ fn bad_limits_and_unknown_resources_are_refused() {
             .is_err()
     );
     assert!(queue_using(&mut s, "q", "missing").is_err());
-    assert!(s.acquire("missing", Instant::now()).is_err());
+    assert!(acquire(&mut s, "missing", Instant::now()).is_err());
 }
 
 #[test]
@@ -168,11 +181,11 @@ fn a_high_rate_adds_only_a_few_tokens_to_a_waited_for_burst() -> TestResult {
     let mut s = scheduler();
     let t0 = Instant::now();
     s.configure_resource("r", resource(10_000, LimitMode::PerCall))?;
-    assert_eq!(s.acquire("r", t0)?, None);
-    assert!(s.acquire("r", t0)?.is_some());
+    assert_eq!(acquire(&mut s, "r", t0)?, None);
+    assert!(acquire(&mut s, "r", t0)?.is_some());
     let later = t0 + Duration::from_millis(50);
     let mut at_once = 0;
-    while s.acquire("r", later)?.is_none() {
+    while acquire(&mut s, "r", later)?.is_none() {
         at_once += 1;
     }
     assert_eq!(at_once, 11);
